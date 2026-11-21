@@ -17,6 +17,7 @@ License. See the file "COPYING" for the exact licensing terms.
 
 #include "client.h"
 #include "workspace.h"
+#include "remoteoutput.h"
 #include "atoms.h"
 #include "tabbox.h"
 #include "group.h"
@@ -220,6 +221,8 @@ bool Workspace::workspaceEvent( XEvent * e )
                 return true;
         return false;
         }
+    if( remote_output != NULL && remote_output->x11Event( e ))
+        return true;
     if ( mouse_emulation && (e->type == ButtonPress || e->type == ButtonRelease ) ) 
         {
         mouse_emulation = FALSE;

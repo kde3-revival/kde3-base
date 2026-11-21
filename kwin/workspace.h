@@ -53,6 +53,7 @@ class Overview;
 class GrabProofShortcuts;
 class Effects;
 class Compositor;
+class RemoteOutput;
 
 class SystemTrayWindow
     {
@@ -340,6 +341,12 @@ class Workspace : public QObject, public KWinInterface, public KDecorationDefine
 
         // dcop interface
         void showOverview();
+        // a monitor showing another computer (kwin_remote_sink)
+        bool remoteOutputStart( QString host, QString monitor );
+        void remoteOutputStop();
+        QString remoteOutputStatus();
+        void remoteOutputLock( bool locked );
+        RemoteOutput* remoteOutput() const { return remote_output; }
         void hideOverview();
         Overview* windowOverview() const { return overview; }
         Effects* windowEffects() const { return effects; }
@@ -659,6 +666,7 @@ class Workspace : public QObject, public KWinInterface, public KDecorationDefine
         Effects* effects;
         Compositor* compositor_;
         bool popup_stale; // the window menu to be made anew (compositing switched while shown)
+        RemoteOutput* remote_output;
         PopupInfo* popupinfo;
 
         QPopupMenu *popup;

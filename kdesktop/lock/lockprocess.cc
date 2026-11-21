@@ -27,6 +27,7 @@
 #include <kstandarddirs.h>
 #include <kapplication.h>
 #include <dcopclient.h>
+#include <qdatastream.h>
 #include <kservicegroup.h>
 #include <kdebug.h>
 #include <kmessagebox.h>
@@ -650,6 +651,14 @@ bool LockProcess::grabInput()
         QCString replyType;
         QByteArray replyData;
         client->call("kwin", "KWinInterface", "hideOverview()", QByteArray(),
+                     replyType, replyData, false, 1000);
+        // a monitor showing another computer lets go of the keyboard
+        // (and does not take it again until unlocked); the grab below is
+        // retried after a second if it was still letting go
+        QByteArray lockData;
+        QDataStream lockArg(lockData, IO_WriteOnly);
+        lockArg << true;
+        client->call("kwin", "KWinInterface", "remoteOutputLock(bool)", lockData,
                      replyType, replyData, false, 1000);
     }
 

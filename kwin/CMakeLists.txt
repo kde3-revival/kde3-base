@@ -38,6 +38,7 @@ kde3_add_kdeinit_executable(kwin
     screendesktops.cpp
     screens.cpp
     grabproof.cpp
+    remoteoutput.cpp
   MOC
     client.h
     compositing.h
@@ -48,6 +49,7 @@ kde3_add_kdeinit_executable(kwin
     main.h
     overview.h
     popupinfo.h
+    remoteoutput.h
     sm.h
     tabbox.h
     utils.h

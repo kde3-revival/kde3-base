@@ -17,6 +17,7 @@
 #include <klocale.h>
 #include <qfile.h>
 #include <dcopclient.h>
+#include <qdatastream.h>
 #include <assert.h>
 
 #include "lockeng.h"
@@ -335,6 +336,13 @@ void SaverEngine::lockProcessExited()
     if( mState == Waiting )
 	return;
     emitDCOPSignal("KDE_stop_screensaver()", QByteArray());
+    // kdesktop_lock made a remote desktop monitor let go of the keyboard
+    {
+        QByteArray data;
+        QDataStream arg(data, IO_WriteOnly);
+        arg << false;
+        kapp->dcopClient()->send("kwin", "KWinInterface", "remoteOutputLock(bool)", data);
+    }
     if (mEnabled)
     {
         if (mXAutoLock)

@@ -19,6 +19,7 @@ License. See the file "COPYING" for the exact licensing terms.
 #include "client.h"
 #include "workspace.h"
 #include "compositor.h"
+#include "remoteoutput.h"
 
 #include <fixx11h.h>
 #include <qpopupmenu.h>
@@ -491,6 +492,8 @@ bool Workspace::allowClientActivation( const Client* c, Time time, bool focus_in
         {
         return true;
         }
+    if( !focus_in && remote_output != NULL && remote_output->hasKeyboard() && level > 0 )
+        return false; // typing goes to the remote desktop: no stealing it
     Client* ac = mostRecentlyActivatedClient();
     if( focus_in )
         {

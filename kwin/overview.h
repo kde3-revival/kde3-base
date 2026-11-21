@@ -141,6 +141,7 @@ class Overview : public QObject
         bool checkExtensions();
         void setKeepRedirected( bool keep );
         bool grabInput();
+        void cutOutLentMonitor();
         void ungrabInput();
         void createCorners();
         void addCorner( const QRect& area, const QPoint& point );

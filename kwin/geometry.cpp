@@ -18,6 +18,7 @@ License. See the file "COPYING" for the exact licensing terms.
 
 #include "client.h"
 #include "workspace.h"
+#include "remoteoutput.h"
 
 #include <kapplication.h>
 #include <qdesktopwidget.h>
@@ -2689,6 +2690,9 @@ void Client::finishMoveResize( bool cancel )
     checkMaximizeGeometry();
 // FRAME    update();
     Notify::raise( isResize() ? Notify::ResizeEnd : Notify::MoveEnd );
+    // not onto a monitor lent to another computer: its window covers it
+    if( workspace()->remoteOutput() != NULL )
+        workspace()->remoteOutput()->checkClient( this );
     }
 
 void Client::leaveMoveResize()

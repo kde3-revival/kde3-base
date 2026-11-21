@@ -45,6 +45,7 @@ License. See the file "COPYING" for the exact licensing terms.
 #include "effects.h"
 #include "compositor.h"
 #include "compositing.h"
+#include "remoteoutput.h"
 
 #include <X11/extensions/shape.h>
 #include <X11/keysym.h>
@@ -136,6 +137,7 @@ Workspace::Workspace( bool restore )
     forced_global_mouse_grab( false )
     {
     _self = this;
+    remote_output = NULL; // DCOP calls may come during init()
     mgr = new PluginMgr;
     root = qt_xrootwin();
     default_colormap = DefaultColormap(qt_xdisplay(), qt_xscreen() );
@@ -236,6 +238,7 @@ void Workspace::init()
     checkElectricBorders();
     // after the electric borders, the hot corners are above them
     overview = new Overview( this );
+    remote_output = new RemoteOutput( this );
     overview->setShortcut( keys->shortcut( "Show Window Overview" ));
     // the raw key events come before KWin's own key events are looked at
     connect( grab_proof, SIGNAL( readRaw()), overview, SLOT( readXI2()));
@@ -469,6 +472,7 @@ void Workspace::init()
     // want focus
     workspaceInit = false;
 // TODO ungrabXServer()
+    remote_output->loadSettings();
     }
 
 Workspace::~Workspace()
@@ -484,6 +488,8 @@ Workspace::~Workspace()
     effects = NULL;
     delete overview; // gives the windows back if shown
     overview = NULL;
+    delete remote_output; // gives the monitor back, moves windows back
+    remote_output = NULL;
     blockStackingUpdates( true );
 // TODO    grabXServer();
     // use stacking_order, so that kwin --replace keeps stacking order
@@ -575,6 +581,8 @@ void Workspace::addClient( Client* c, allowed_t )
         {
         updateFocusChains( c, FocusChainUpdate ); // add to focus chain if not already there
         clients.append( c );
+        if( remote_output != NULL )
+            remote_output->checkClient( c );
         }
     if( !unconstrained_stacking_order.contains( c ))
         unconstrained_stacking_order.append( c );
@@ -606,6 +614,8 @@ void Workspace::addClient( Client* c, allowed_t )
  */
 void Workspace::removeClient( Client* c, allowed_t )
     {
+    if( remote_output != NULL )
+        remote_output->clientRemoved( c );
     if (c == active_popup_client)
         closeActivePopup();
 
@@ -2552,6 +2562,28 @@ bool Workspace::checkStartupNotification( Window w, KStartupInfoId& id, KStartup
   Puts the focus on a dummy window
   Just using XSetInputFocus() with None would block keyboard input
  */
+bool Workspace::remoteOutputStart( QString host, QString monitor )
+    {
+    return remote_output != NULL && remote_output->start( host, monitor );
+    }
+
+void Workspace::remoteOutputStop()
+    {
+    if( remote_output != NULL )
+        remote_output->stop();
+    }
+
+QString Workspace::remoteOutputStatus()
+    {
+    return remote_output != NULL ? remote_output->status() : QString( "starting" );
+    }
+
+void Workspace::remoteOutputLock( bool locked )
+    {
+    if( remote_output != NULL )
+        remote_output->setLocked( locked );
+    }
+
 void Workspace::focusToNull()
     {
     XSetInputFocus(qt_xdisplay(), null_focus_window, RevertToPointerRoot, qt_x_time );

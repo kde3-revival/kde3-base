@@ -49,6 +49,7 @@ License. See the file "COPYING" for the exact licensing terms.
 #include <kwin.h>
 
 #include "workspace.h"
+#include "remoteoutput.h"
 #include "client.h"
 #include "options.h"
 #include "utils.h"
@@ -815,6 +816,10 @@ void Overview::createCorners()
         }
     if( primary < 0 || primary >= int( screens.count()))
         primary = 0; // no primary output: the first monitor, like RandR's Xinerama
+    // a monitor lent to another computer has no corner of ours (its
+    // corners belong to the other KWin) and the edge to it no barrier
+    QRect lent = ws->remoteOutput() != NULL && ws->remoteOutput()->isReserved()
+        ? ws->remoteOutput()->area() : QRect();
     const int pos = options->overviewHotCornerPosition;
     const bool right = pos == 1 || pos == 3;
     const bool bottom = pos == 2 || pos == 3;
@@ -823,6 +828,8 @@ void Overview::createCorners()
          ++i )
         {
         QRect g = screens[ i ];
+        if( lent.isValid() && lent.contains( g ))
+            continue;
         QPoint p( right ? g.right() : g.left(), bottom ? g.bottom() : g.top());
         // only real corners: nothing beyond them horizontally or vertically
         QPoint outx( right ? p.x() + 1 : p.x() - 1, p.y());
@@ -843,6 +850,8 @@ void Overview::createCorners()
                 << g.width() << "x" << g.height() << ( i == primary ? " primary" : "" ) << ", corner "
                 << p.x() << "," << p.y() << ( beyondx ? " monitor beside it" : "" )
                 << ( beyondy ? " monitor above/below it" : "" ) << endl;
+        if( lent.isValid() && ( lent.contains( outx ) || lent.contains( outy )))
+            continue; // the pointer passes on to the other computer there
         if( !beyondx && !beyondy )
             {
             addCorner( QRect( p, QSize( 1, 1 )), p );
@@ -1261,11 +1270,44 @@ void Overview::toggle()
         hide();
     }
 
+// the monitor lent to another computer stays visible (and live) while
+// the overview covers the local ones
+void Overview::cutOutLentMonitor()
+    {
+#ifdef OVERVIEW_COMPOSITE
+    QRect lent = ws->remoteOutput() != NULL && ws->remoteOutput()->isReserved()
+        ? ws->remoteOutput()->area() : QRect();
+    if( !lent.isValid())
+        {
+        XFixesSetWindowShapeRegion( dpy, overlay, ShapeBounding, 0, 0, None );
+        return;
+        }
+    XRectangle all;
+    all.x = 0;
+    all.y = 0;
+    all.width = DisplayWidth( dpy, DefaultScreen( dpy ));
+    all.height = DisplayHeight( dpy, DefaultScreen( dpy ));
+    XRectangle out;
+    out.x = lent.x();
+    out.y = lent.y();
+    out.width = lent.width();
+    out.height = lent.height();
+    XserverRegion shape = XFixesCreateRegion( dpy, &all, 1 );
+    XserverRegion hole = XFixesCreateRegion( dpy, &out, 1 );
+    XFixesSubtractRegion( dpy, shape, shape, hole );
+    XFixesSetWindowShapeRegion( dpy, overlay, ShapeBounding, 0, 0, shape );
+    XFixesDestroyRegion( dpy, hole );
+    XFixesDestroyRegion( dpy, shape );
+#endif
+    }
+
 bool Overview::grabInput()
     {
     updateXTime();
     if( cursor == None )
         cursor = QCursor( Qt::ArrowCursor ).handle();
+    if( ws->remoteOutput() != NULL )
+        ws->remoteOutput()->releaseKeyboard(); // it may hold the keyboard
     if( XGrabKeyboard( dpy, root, False, GrabModeAsync, GrabModeAsync, qt_x_time ) != GrabSuccess )
         return false;
     if( XGrabPointer( dpy, root, False, ButtonPressMask | ButtonReleaseMask | PointerMotionMask,
@@ -1402,6 +1444,7 @@ void Overview::show()
         XserverRegion empty = XFixesCreateRegion( dpy, NULL, 0 );
         XFixesSetWindowShapeRegion( dpy, overlay, ShapeInput, 0, 0, empty );
         XFixesDestroyRegion( dpy, empty );
+        cutOutLentMonitor();
         if( !keep_redirected )
             {
             XCompositeRedirectSubwindows( dpy, root, CompositeRedirectAutomatic );
@@ -1417,6 +1460,7 @@ void Overview::show()
         overlay = XCreateWindow( dpy, root, 0, 0, r->width, r->height, 0, CopyFromParent,
             InputOutput, CopyFromParent, CWOverrideRedirect | CWBackPixmap, &attr );
         own_overlay = true;
+        cutOutLentMonitor();
         r->snapshot = XCreatePixmap( dpy, root, r->width, r->height, DefaultDepth( dpy, DefaultScreen( dpy )));
         XGCValues gcv;
         gcv.subwindow_mode = IncludeInferiors;

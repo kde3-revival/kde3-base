@@ -38,6 +38,13 @@ class KWinInterface : virtual public DCOPObject
     // hides the window overview at once and releases its grabs (synchronous:
     // e.g. the screen locker calls it before grabbing the keyboard)
     virtual void hideOverview() = 0;
+    // remote desktop: lend a monitor (RandR name; empty: the first one
+    // that is not primary) to the kwin_remote_source at host[:port]
+    virtual bool remoteOutputStart(QString host, QString monitor) = 0;
+    virtual void remoteOutputStop() = 0;
+    virtual QString remoteOutputStatus() = 0;
+    // kdesktop_lock: the remote desktop lets go of the keyboard while locked
+    virtual void remoteOutputLock(bool locked) = 0;
 
     k_dcop_signals:
     
