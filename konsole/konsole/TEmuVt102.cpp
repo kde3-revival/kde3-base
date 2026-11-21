@@ -32,6 +32,7 @@
 #undef HAVE_XKB
 #endif
 
+#include <kapplication.h>
 #include <klocale.h>
 #include <kmessagebox.h>
 
@@ -1554,6 +1555,8 @@ DEALINGS IN THE SOFTWARE.
 /* the XKB stuff is based on code created by Oswald Buddenhagen <ossi@kde.org> */
 static int xkb_init()
 {
+    if( KApplication::isWayland()) // no X server: no Scroll Lock LED to set
+        return 0;
     int xkb_opcode, xkb_event, xkb_error;
     int xkb_lmaj = XkbMajorVersion;
     int xkb_lmin = XkbMinorVersion;
