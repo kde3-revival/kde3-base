@@ -333,16 +333,18 @@ void SaverEngine::stopLockProcess()
 void SaverEngine::lockProcessExited()
 {
     kdDebug(1204) << "SaverEngine: lock exited" << endl;
-    if( mState == Waiting )
-	return;
-    emitDCOPSignal("KDE_stop_screensaver()", QByteArray());
-    // kdesktop_lock made a remote desktop monitor let go of the keyboard
+    // kdesktop_lock made a remote desktop monitor let go of the keyboard;
+    // given back however the lock or screen saver ended (also when it was
+    // stopped, which sets Waiting first)
     {
         QByteArray data;
         QDataStream arg(data, IO_WriteOnly);
         arg << false;
         kapp->dcopClient()->send("kwin", "KWinInterface", "remoteOutputLock(bool)", data);
     }
+    if( mState == Waiting )
+	return;
+    emitDCOPSignal("KDE_stop_screensaver()", QByteArray());
     if (mEnabled)
     {
         if (mXAutoLock)

@@ -26,6 +26,7 @@ License. See the file "COPYING" for the exact licensing terms.
 #include <X11/extensions/Xrandr.h>
 #endif
 #include <signal.h>
+#include <time.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -54,7 +55,6 @@ RemoteOutput::RemoteOutput( Workspace* w )
     , reserved( false )
     , locked( false )
     , stopping( false )
-    , saved_active( NULL )
     {
     Display* dpy = qt_xdisplay();
     atom_output = XInternAtom( dpy, KWR_ATOM_OUTPUT, False );
@@ -65,6 +65,12 @@ RemoteOutput::RemoteOutput( Workspace* w )
     atom_pid = XInternAtom( dpy, "_NET_WM_PID", False );
     restart_timer = new QTimer( this );
     connect( restart_timer, SIGNAL( timeout()), SLOT( launch()));
+    screens_timer = new QTimer( this );
+    connect( screens_timer, SIGNAL( timeout()), SLOT( screensChanged()));
+    int err;
+    if( !XRRQueryExtension( dpy, &randr_event, &err ))
+        randr_event = -1;
+    root_mask = -1;
     // a KWin that crashed may have left the monitor reserved
     XDeleteProperty( dpy, qt_xrootwin(), atom_reserved );
     }
@@ -164,9 +170,9 @@ void RemoteOutput::processExited( KProcess* )
     if( stopping )
         return;
     // restarted, unless it keeps dying
-    QTime now = QTime::currentTime();
+    time_t now = time( NULL );
     crashes.append( now );
-    while( !crashes.isEmpty() && crashes.first().secsTo( now ) > 60 )
+    while( !crashes.isEmpty() && now - crashes.first() > 60 )
         crashes.remove( crashes.begin());
     if( crashes.count() > 5 )
         {
@@ -224,6 +230,14 @@ QString RemoteOutput::status() const
 
 void RemoteOutput::reserve()
     {
+    // "xrandr --setmonitor/--delmonitor" only send a ConfigureNotify of the
+    // root window, which KWin does not select otherwise
+    XWindowAttributes wa;
+    if( root_mask == -1 && XGetWindowAttributes( qt_xdisplay(), qt_xrootwin(), &wa ))
+        {
+        root_mask = wa.your_event_mask;
+        XSelectInput( qt_xdisplay(), qt_xrootwin(), root_mask | StructureNotifyMask );
+        }
     long data[ 4 ] = { rect.x(), rect.y(), rect.width(), rect.height() };
     XChangeProperty( qt_xdisplay(), qt_xrootwin(), atom_reserved, XA_CARDINAL, 32, PropModeReplace,
         (unsigned char*) data, 4 );
@@ -234,6 +248,11 @@ void RemoteOutput::unreserve()
     {
     XDeleteProperty( qt_xdisplay(), qt_xrootwin(), atom_reserved );
     reserved = false;
+    if( root_mask != -1 )
+        {
+        XSelectInput( qt_xdisplay(), qt_xrootwin(), root_mask );
+        root_mask = -1;
+        }
     }
 
 // the local monitor windows go to: the primary one, else any other
@@ -313,8 +332,6 @@ void RemoteOutput::clientRemoved( Client* c )
     {
     moved.remove( c );
     moved_to.remove( c );
-    if( saved_active == c )
-        saved_active = NULL;
     }
 
 long RemoteOutput::readCardinal( Atom atom ) const
@@ -336,24 +353,12 @@ long RemoteOutput::readCardinal( Atom atom ) const
 
 void RemoteOutput::setFocus( bool f )
     {
-    if( f == focus )
-        return;
+    // The local active window stays what it is (making it inactive would
+    // restack full screen windows below panels, hide its utility windows
+    // and raise it again on return); while the sink holds the keyboard,
+    // Workspace::allowClientActivation() keeps new windows from taking
+    // the focus by themselves.
     focus = f;
-    if( focus )
-        { // the local active window steps back while typing goes to the other computer
-        saved_active = ws->activeClient();
-        if( saved_active != NULL )
-            {
-            ws->setActiveClient( NULL, Allowed );
-            ws->focusToNull();
-            }
-        }
-    else
-        {
-        if( saved_active != NULL && ws->activeClient() == NULL )
-            ws->activateClient( saved_active );
-        saved_active = NULL;
-        }
     }
 
 void RemoteOutput::sendCommand( long cmd )
@@ -397,10 +402,36 @@ void RemoteOutput::releaseKeyboard()
     setFocus( false );
     }
 
+void RemoteOutput::screensChanged()
+    {
+    if( !reserved || stopping )
+        return;
+    // the lent monitor unplugged or moved: follow it by name, or give up
+    QRect r;
+    QString found;
+    if( !findMonitor( monitor, r, found ))
+        {
+        kdWarning( 1212 ) << "remote output: monitor " << monitor << " gone, stopping" << endl;
+        stop();
+        return;
+        }
+    if( r != rect )
+        {
+        QString h = host, m = monitor;
+        stop();
+        start( h, m );
+        }
+    }
+
 bool RemoteOutput::x11Event( XEvent* e )
     {
     if( !reserved )
         return false;
+    // the monitors changed (RandR, or a root resize/--setmonitor): check
+    // the lent one once the burst is over; the events stay Qt's too
+    if(( e->type == ConfigureNotify && e->xconfigure.window == qt_xrootwin())
+        || ( randr_event >= 0 && ( e->type == randr_event + RRScreenChangeNotify || e->type == randr_event + RRNotify )))
+        screens_timer->start( 300, true );
     switch( e->type )
         {
         case MapNotify:

@@ -2558,10 +2558,6 @@ bool Workspace::checkStartupNotification( Window w, KStartupInfoId& id, KStartup
     return startup->checkStartup( w, id, data ) == KStartupInfo::Match;
     }
 
-/*!
-  Puts the focus on a dummy window
-  Just using XSetInputFocus() with None would block keyboard input
- */
 bool Workspace::remoteOutputStart( QString host, QString monitor )
     {
     return remote_output != NULL && remote_output->start( host, monitor );
@@ -2584,6 +2580,10 @@ void Workspace::remoteOutputLock( bool locked )
         remote_output->setLocked( locked );
     }
 
+/*!
+  Puts the focus on a dummy window
+  Just using XSetInputFocus() with None would block keyboard input
+ */
 void Workspace::focusToNull()
     {
     XSetInputFocus(qt_xdisplay(), null_focus_window, RevertToPointerRoot, qt_x_time );

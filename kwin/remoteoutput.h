@@ -13,7 +13,6 @@ License. See the file "COPYING" for the exact licensing terms.
 #include <qrect.h>
 #include <qmap.h>
 #include <qvaluelist.h>
-#include <qdatetime.h>
 
 #include <X11/X.h>
 
@@ -65,6 +64,9 @@ class RemoteOutput : public QObject
         // managed windows are kept off the lent monitor
         void checkClient( Client* c );
         void clientRemoved( Client* c );
+    public slots:
+        // RandR changed the monitors
+        void screensChanged();
     private slots:
         void processExited( KProcess* );
         void launch();
@@ -81,6 +83,9 @@ class RemoteOutput : public QObject
         Workspace* ws;
         KProcess* proc;
         QTimer* restart_timer;
+        QTimer* screens_timer;
+        int randr_event;
+        long root_mask; // KWin's root event mask before we added StructureNotify
         QString host;
         QString monitor;
         QRect rect;
@@ -90,10 +95,9 @@ class RemoteOutput : public QObject
         bool reserved;
         bool locked;
         bool stopping;
-        QValueList< QTime > crashes;
+        QValueList< long > crashes; // times (s) the sink exited
         QMap< Client*, QRect > moved; // client -> the geometry it had there
         QMap< Client*, QRect > moved_to;
-        Client* saved_active;
         Atom atom_output, atom_state, atom_focus, atom_command, atom_reserved, atom_pid;
     };
 

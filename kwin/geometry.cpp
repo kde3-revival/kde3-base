@@ -94,6 +94,8 @@ void Workspace::desktopResized()
         setActiveScreen( clientScreen( active_client )); // it may have gone home
     publishScreenDesktops();
     checkElectricBorders( true );
+    if( remote_output != NULL )
+        remote_output->screensChanged(); // the lent monitor may be gone or moved
     if( overview != NULL )
         {
         overview->abort();
