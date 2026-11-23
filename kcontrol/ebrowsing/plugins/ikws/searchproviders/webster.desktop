@@ -68,6 +68,5 @@ Name[zh_CN]=韦氏词典
 Name[zh_TW]=韋氏詞典
 Name[zu]=Isichazamagama se-Merriam-Webster
 ServiceTypes=SearchProvider
-Keys=dict,webster
-Query=http://www.m-w.com/cgi-bin/dictionary?book=Dictionary&va=\\{@}
-Query[ne]=http://www.m-w.com/cgi-bin/dictionary?book=Dictionaryva=\\{@}
+Keys=webster
+Query=https://www.merriam-webster.com/dictionary/\\{@}

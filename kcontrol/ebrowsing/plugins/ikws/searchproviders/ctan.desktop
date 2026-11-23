@@ -47,8 +47,6 @@ Name[ven]=CTAN - Vhudavhidzani ha Mbeazwakale ya TeX Vhupfalaho
 Name[vi]=CTAN - Mạng lưới lưu trữ TeX đầy đủ
 Name[xh]=CTAN - Enomxholo TeX Indawo yokugcina Yomsebenzi womnatha
 Name[zh_TW]=CTAN - 全面的 Tex 收集網路
-Query=http://tug.ctan.org/cgi-bin/filenameSearch.py?action=/search/&filename=\\{ at }
-Query[ja]=http://tug.ctan.org/tools/filenamesearch.py?action=/search/&filename=\\\\{ at }
-Query[tg]=http://tug.ctan.org/cgi-bin/filenameSearch.py?action=/search/&filename=\\{ аз }
+Query=https://www.ctan.org/search?phrase=\\{@}&ext=true&FILES=on
 ServiceTypes=SearchProvider
 Type=Service

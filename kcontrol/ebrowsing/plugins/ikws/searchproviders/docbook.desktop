@@ -1,7 +1,7 @@
 [Desktop Entry]
 Charset=
 Hidden=false
-Keys=db,docbook
+Keys=docbook
 Name=DocBook - The Definitive Guide
 Name[af]=Docbook - Die Definitiewe Gids
 Name[ar]=DocBook - المرشد النهائي
@@ -67,6 +67,6 @@ Name[xh]=DocBook - Incwadi Echazayo
 Name[zh_CN]=DocBook - 权威的指南
 Name[zh_TW]=DocBook - 終極指南
 Name[zu]=DocBook - Umbonisi ochazayo
-Query=http://www.docbook.org/tdg/en/html/\\{1}.html
+Query=https://tdg.docbook.org/tdg/5.2/\\{1}.html
 ServiceTypes=SearchProvider
 Type=Service

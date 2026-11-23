@@ -46,4 +46,4 @@ Name[xh]=LEO-Guqulela
 Name[zu]=Uguqulelo-LEO
 ServiceTypes=SearchProvider
 Keys=leo
-Query=http://dict.leo.org/?search=\\{@}
+Query=https://dict.leo.org/englisch-deutsch/\\{@}

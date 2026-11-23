@@ -71,6 +71,6 @@ Name[vi]=WordReference.com Dịch: Tiếng Anh sang tiếng Pháp
 Name[wa]=WordReference.com ratournaedje di l' inglès viè l' francès
 Name[zh_CN]=WordReference.com 翻译：英语译法语
 Name[zh_TW]=WordReference.com 翻譯: 英文至法文
-Query=http://www.wordreference.com/fr/Translation.asp?enfr=\\{@}
+Query=https://www.wordreference.com/enfr/\\{@}
 ServiceTypes=SearchProvider
 Type=Service

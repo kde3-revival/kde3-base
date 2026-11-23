@@ -68,5 +68,4 @@ Name[wa]=LEO - Ratournaedje do francès viè l' almand
 Name[zh_TW]=LEO - 翻譯法語和德語
 ServiceTypes=SearchProvider
 Keys=fr2de
-Query=http://dict.leo.org/?lp=frde&search=\\{@}
-Query[ne]=http://dict.leo.org/?lp=frdesearch=\\{@}
+Query=https://dict.leo.org/franz%C3%B6sisch-deutsch/\\{@}

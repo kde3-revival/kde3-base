@@ -80,5 +80,4 @@ Name[zh_TW]=KDE 程式搜尋
 Name[zu]=Usesho lwe-App lwe-KDE
 ServiceTypes=SearchProvider
 Keys=apps,appsy
-Query=http://www.kde-apps.org/content/search.php?search=Search&name=\\{@}
-Query[ne]=http://www.kde-apps.org/content/search.php?search=Searchname=\\{@}
+Query=https://store.kde.org/find?search=\\{@}

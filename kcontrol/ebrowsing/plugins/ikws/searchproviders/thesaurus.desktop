@@ -59,5 +59,4 @@ Name[zh_TW]=韋氏辭典
 Name[zu]=Incawdi yamagama afanayo ye-Merriam-Webster
 ServiceTypes=SearchProvider
 Keys=ths,thesaurus
-Query=http://www.m-w.com/cgi-bin/thesaurus?book=Thesaurus&va=\\{@}
-Query[ne]=http://www.m-w.com/cgi-bin/thesaurus?book=Thesaurusva=\\{@}
+Query=https://www.merriam-webster.com/thesaurus/\\{@}

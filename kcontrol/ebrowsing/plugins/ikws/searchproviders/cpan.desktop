@@ -48,6 +48,6 @@ Name[ven]=CPAN - Vhudavhidzani ha Mbeazwakale ya Perl vhu Pfalaho
 Name[vi]=CPAN - Mạng lưới lưu trữ Perl đầy đủ
 Name[xh]=CPAN - Enomxholo Perl Indawo yokugcina Yomsebenzi womnatha
 Name[zh_TW]=CPAN - 全面的 Perl 收集網路
-Query=http://search.cpan.org/search?mode=\\{mode,2,"dist"}&query=\\{query,q,1}
+Query=https://metacpan.org/search?q=\\{@}
 ServiceTypes=SearchProvider
 Type=Service

@@ -123,7 +123,7 @@ void FilterOptions::load( bool useDefaults )
     QString defaultSearchEngine = config.readEntry("DefaultSearchEngine");
 
     m_favoriteEngines.clear();
-    m_favoriteEngines << "google" << "google_groups" << "google_news" << "webster" << "dmoz" << "wikipedia";
+    m_favoriteEngines << "google" << "google_groups" << "google_news" << "webster" << "wikipedia";
     m_favoriteEngines = config.readListEntry("FavoriteSearchEngines", m_favoriteEngines);
 
     const KTrader::OfferList services = KTrader::self()->query("SearchProvider");

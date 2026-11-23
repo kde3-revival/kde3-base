@@ -52,6 +52,6 @@ Name[xh]=Izicelo Zogqabazo ze IETF
 Name[zh_CN]=IETF 评论请求
 Name[zh_TW]=IETF RFC 文件
 Name[zu]=Izicelo ze-IETF zemibono
-Query=http://www.ietf.org/rfc/rfc\\{@}.txt
+Query=https://www.rfc-editor.org/rfc/rfc\\{@}.txt
 ServiceTypes=SearchProvider
 Type=Service

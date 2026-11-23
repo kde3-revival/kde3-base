@@ -14,4 +14,4 @@ Name[th]=เน็ตคราฟต์
 Name[vi]=Tra Netcraft
 ServiceTypes=SearchProvider
 Keys=nc,netcraft
-Query=http://uptime.netcraft.com/up/graph?site=\\{@}
+Query=https://sitereport.netcraft.com/?url=\\{@}

@@ -72,6 +72,6 @@ Name[vi]=Thư mục CTAN
 Name[wa]=Catalogue do CTAN
 Name[zh_CN]=CTAN 目录
 Name[zh_TW]=CTAN 目錄
-Query=http://www.ctan.org/tools/cataloguesearch?action=/search/&catstring=\\{@}
+Query=https://www.ctan.org/search?phrase=\\{@}
 ServiceTypes=SearchProvider
 Type=Service

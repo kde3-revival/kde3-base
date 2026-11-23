@@ -71,6 +71,6 @@ Name[vi]=WordReference.com Dịch: Tiếng Tây Ban Nha sang tiếng Anh
 Name[wa]=WordReference.com ratournaedje do castiyan viè l' inglès
 Name[zh_CN]=WordReference.com 翻译：西班牙语译英语
 Name[zh_TW]=WordReference.com 翻譯: 西班牙文至英文
-Query=http://www.wordreference.com/es/en/translation.asp?spen=\\{@}
+Query=https://www.wordreference.com/esen/\\{@}
 ServiceTypes=SearchProvider
 Type=Service

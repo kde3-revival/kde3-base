@@ -77,6 +77,6 @@ Name[xh]=KDE Uphendlo Lwenani Legciwane Isiseko se data Segciwane
 Name[zh_CN]=KDE 错误数据库按错误编号搜索
 Name[zh_TW]=KDE 臭蟲資料庫按錯誤編號搜索
 Name[zu]=Usesho lwe-KDE lwenombolo yegciwane lwesiqu sedata segciwane
-Query=http://bugs.kde.org/show_bug.cgi?id=\\{@}
+Query=https://bugs.kde.org/show_bug.cgi?id=\\{@}
 ServiceTypes=SearchProvider
 Type=Service

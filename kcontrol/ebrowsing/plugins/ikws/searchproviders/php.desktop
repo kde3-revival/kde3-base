@@ -75,7 +75,6 @@ Name[xh]=Uphendlo lwe PHP
 Name[zh_CN]=PHP 搜索
 Name[zh_TW]=PHP 搜尋
 Name[zu]=Usesho lwe-PHP
-Query=http://www.php.net/search.php?show=\\{mode,"manual"}&pattern=\\{@}
-Query[ne]=http://www.php.net/search.php?show=\\{mode,"manual"}pattern=\\{@}
+Query=https://www.php.net/search.php?show=\\{mode,"manual"}&pattern=\\{@}
 ServiceTypes=SearchProvider
 Type=Service

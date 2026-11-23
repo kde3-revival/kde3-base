@@ -81,14 +81,14 @@ Name[zh_TW]=Google 圖片搜尋
 Name[zu]=Ukusesha isithombe kwe-Google
 ServiceTypes=SearchProvider
 Keys=ggi,images
-Query=http://images.google.com/images?q=\\{@}
-Query[en_GB]=http://images.google.co.uk/images?q=\\{@}
-Query[fr]=http://images.google.fr/images?q=\\{@}
-Query[he]=http://images.google.co.il/images?q=\\{@}
-Query[nb]=http://images.google.no/images?hl=nn&q=\\{@}
-Query[nl]=http://images.google.nl/images?q=\\{@}
-Query[nn]=http://images.google.com/images?hl=nn&q=\\{@}
-Query[pt]=http://images.google.pt/images?q=\\{@}
-Query[ru]=http://images.google.com/images?q=\\{@}&hl=ru&ie=UTF-8&oe=UTF-8
-Query[wa]=http://images.google.be/images?q=\\{@}
-Query[zh_TW]=http://images.google.com.tw/images?q=\\{@}&hl=zh-TW
+Query=https://images.google.com/images?q=\\{@}
+Query[en_GB]=https://images.google.co.uk/images?q=\\{@}
+Query[fr]=https://images.google.fr/images?q=\\{@}
+Query[he]=https://images.google.co.il/images?q=\\{@}
+Query[nb]=https://images.google.no/images?hl=nn&q=\\{@}
+Query[nl]=https://images.google.nl/images?q=\\{@}
+Query[nn]=https://images.google.com/images?hl=nn&q=\\{@}
+Query[pt]=https://images.google.pt/images?q=\\{@}
+Query[ru]=https://images.google.com/images?q=\\{@}&hl=ru&ie=UTF-8&oe=UTF-8
+Query[wa]=https://images.google.be/images?q=\\{@}
+Query[zh_TW]=https://images.google.com.tw/images?q=\\{@}&hl=zh-TW

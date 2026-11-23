@@ -60,7 +60,6 @@ Name[wa]=Livreye di libes programes FSF/UNESCO
 Name[zh_TW]=FSF/UNESCO 自由軟體目錄
 ServiceTypes=SearchProvider
 Keys=fsd
-Query=http://directory.fsf.org/search/?query=\\{@}
-Query[nds]=http://directory.fsf.org/search/fsd-search.py?q=\\{@}
+Query=https://directory.fsf.org/w/index.php?search=\\{@}
 
 

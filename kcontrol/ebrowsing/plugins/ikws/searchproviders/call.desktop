@@ -1,7 +1,7 @@
 [Desktop Entry]
 Charset=
 Hidden=false
-Keys=qrz,call
+Keys=qrz
 Name=QRZ.com Callsign Database
 Name[af]=QRZ.com Callsign databasis
 Name[az]=QRZ.com Callsign Databeyzi
@@ -65,6 +65,6 @@ Name[vi]=Cơ sở dữ liệu callsign QRZ.com
 Name[wa]=Båze di dnêyes callsign QRZ.com
 Name[zh_CN]=QRZ.com Callsign 数据库
 Name[zh_TW]=QRZ.com Callsign 資料庫
-Query=http://www.qrz.com/database?callsign=\\{@}
+Query=https://www.qrz.com/db/\\{@}
 ServiceTypes=SearchProvider
 Type=Service

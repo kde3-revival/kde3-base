@@ -61,16 +61,15 @@ Name[vi]=Tìm phim ảnh qua Google
 Name[zh_TW]=Google 電影
 ServiceTypes=SearchProvider
 Keys=ggmovie
-Query=http://www.google.com/search?q=movie:\{@}&ie=UTF-8&oe=UTF-8
-Query[csb]=http://www.google.pl/search?q=movie:\{@}&ie=UTF-8&oe=UTF-8
-Query[en_GB]=http://www.google.co.uk/search?q=movie:\{@}&ie=UTF-8&oe=UTF-8
-Query[he]=http://www.google.co.il/search?q=movie:\{@}&ie=UTF-8&oe=UTF-8
-Query[ja]=http://www.google.com/search?q=movie:\\{@}&ie=UTF-8&oe=UTF-8
-Query[ko]=http://www.google.com/search?q=movie:\\{@}&ie=UTF-8&oe=UTF-8
-Query[nb]=http://www.google.no/search?q=movie:\{@}&ie=UTF-8&oe=UTF-8
-Query[ne]=http://www.google.com/search?q=movie:\{@}ie=UTF-8&oe=UTF-8
-Query[nn]=http://www.google.no/search?q=movie:\{@}&ie=UTF-8&oe=UTF-8
-Query[pl]=http://www.google.pl/search?q=movie:\{@}&ie=UTF-8&oe=UTF-8
-Query[tg]=http://www.google.com/search?q=филми:\\{@}&ie=UTF-8&oe=UTF-8
-Query[zh_TW]=http://www.google.com.tw/search?q=movie:\{@}&ie=UTF-8&oe=UTF-8&hl=zh-TW
+Query=https://www.google.com/search?q=movie:\{@}&ie=UTF-8&oe=UTF-8
+Query[csb]=https://www.google.pl/search?q=movie:\{@}&ie=UTF-8&oe=UTF-8
+Query[en_GB]=https://www.google.co.uk/search?q=movie:\{@}&ie=UTF-8&oe=UTF-8
+Query[he]=https://www.google.co.il/search?q=movie:\{@}&ie=UTF-8&oe=UTF-8
+Query[ja]=https://www.google.com/search?q=movie:\\{@}&ie=UTF-8&oe=UTF-8
+Query[ko]=https://www.google.com/search?q=movie:\\{@}&ie=UTF-8&oe=UTF-8
+Query[nb]=https://www.google.no/search?q=movie:\{@}&ie=UTF-8&oe=UTF-8
+Query[nn]=https://www.google.no/search?q=movie:\{@}&ie=UTF-8&oe=UTF-8
+Query[pl]=https://www.google.pl/search?q=movie:\{@}&ie=UTF-8&oe=UTF-8
+Query[tg]=https://www.google.com/search?q=филми:\\{@}&ie=UTF-8&oe=UTF-8
+Query[zh_TW]=https://www.google.com.tw/search?q=movie:\{@}&ie=UTF-8&oe=UTF-8&hl=zh-TW
 Charset=utf8

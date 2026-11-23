@@ -67,6 +67,6 @@ Name[vi]=Tìm kiếm gói Debian
 Name[wa]=Cweraedje di pakets Debian
 Name[zh_CN]=Debian 软件包搜索
 Name[zh_TW]=Debian 套件搜尋
-Query=http://packages.debian.org/\\{@}
+Query=https://packages.debian.org/\\{@}
 ServiceTypes=SearchProvider
 Type=Service
