@@ -1155,9 +1155,25 @@ bool Client::eventFilter( QObject* o, QEvent* e )
     if( e->type() == QEvent::Wheel )
         {
         QWheelEvent* ev = static_cast< QWheelEvent* >( e );
-        bool r = buttonPressEvent( decorationId(), ev->delta() > 0 ? Button4 : Button5, qtToX11State( ev->state()),
+        // one wheel button per 120 (one notch); smooth scrolling (touchpads)
+        // sends deltas below 120, which add up
+        static int wheelRest = 0;
+        static const void *wheelRestOwner = 0;
+        if ( wheelRestOwner != this ) {
+            wheelRestOwner = this;
+            wheelRest = 0;
+        }
+        if ( ( wheelRest > 0 && ev->delta() < 0 ) || ( wheelRest < 0 && ev->delta() > 0 ) )
+            wheelRest = 0; // the other direction starts over
+        wheelRest += ev->delta();
+        if( wheelRest > -120 && wheelRest < 120 )
+            return true;
+        // one button per event: the action may destroy this client
+        int button = wheelRest > 0 ? Button4 : Button5;
+        wheelRest += wheelRest > 0 ? -120 : 120;
+        bool r = buttonPressEvent( decorationId(), button, qtToX11State( ev->state()),
             ev->x(), ev->y(), ev->globalX(), ev->globalY() );
-        r = r || buttonReleaseEvent( decorationId(), ev->delta() > 0 ? Button4 : Button5, qtToX11State( ev->state()),
+        r = r || buttonReleaseEvent( decorationId(), button, qtToX11State( ev->state()),
             ev->x(), ev->y(), ev->globalX(), ev->globalY() );
         return r;
         }
