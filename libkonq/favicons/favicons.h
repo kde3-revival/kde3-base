@@ -22,6 +22,8 @@
 #include <kdedmodule.h>
 #include <kurl.h>
 
+class QImage;
+
 namespace KIO { class Job; }
 
 /**
@@ -79,6 +81,18 @@ k_dcop:
      * @param url any URL on the host for which the icon is to be downloaded
      */
     ASYNC downloadHostIcon(const KURL &url);
+    /**
+     * Associates an icon the caller has (a PNG image) with the given URL,
+     * under the name of @p iconURL, without a download: a browser part
+     * that loaded the icon with the page (WPE WebKit) gives it.  Konqueror's
+     * setIconForURL() for the same URL right after finds it then.
+     *
+     * @param url the URL which will be associated with the icon
+     * @param iconURL the URL the icon came from (its name in the cache)
+     * @param data the icon as a PNG image, at most 1024 pixels
+     * @since KDE 3 revival
+     */
+    ASYNC setIconData(const KURL &url, const KURL &iconURL, const QByteArray &data);
 
 k_dcop_signals:
     void iconChanged(bool isHost, QString hostOrURL, QString iconName);
@@ -89,6 +103,7 @@ private:
     QString simplifyURL(const KURL &);
     QString iconNameFromURL(const KURL &);
     bool isIconOld(const QString &);
+    bool storeIcon(const QImage &small, const QImage &large, const QString &iconName);
 
 private slots:
     void slotData(KIO::Job *, const QByteArray &);

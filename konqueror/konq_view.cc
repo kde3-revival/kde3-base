@@ -683,7 +683,11 @@ void KonqView::setIconURL( const KURL & iconURL )
   kdDebug(1202) << "entering KonqView::setIconURL" << endl;
   if ( KonqSettings::enableFavicon() )
   {
-    KonqPixmapProvider::setIconForURL( KURL( m_sLocationBarURL ), iconURL );
+    // An empty URL: the part handles icons and the page has none for
+    // the cache (the WPE WebKit part: no icon, or a session that keeps
+    // nothing); /favicon.ico is not fetched then either.
+    if ( !iconURL.isEmpty() )
+      KonqPixmapProvider::setIconForURL( KURL( m_sLocationBarURL ), iconURL );
     m_bGotIconURL = true;
   }
 }
