@@ -526,7 +526,7 @@ void KURISearchFilterEngine::loadConfig()
 
   m_cKeywordDelimiter = config.readNumEntry("KeywordDelimiter", ':');
   m_bWebShortcutsEnabled = config.readBoolEntry("EnableWebShortcuts", true);
-  m_defaultSearchEngine = config.readEntry("DefaultSearchEngine");
+  m_defaultSearchEngine = SearchProvider::defaultEngine(config.readEntry("DefaultSearchEngine"));
   m_bVerbose = config.readBoolEntry("Verbose", false);
 
   // Use either a white space or a : as the keyword delimiter...

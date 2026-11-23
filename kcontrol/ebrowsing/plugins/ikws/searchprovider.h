@@ -41,6 +41,12 @@ public:
     void setCharset(const QString &);
 
     static SearchProvider *findByDesktopName(const QString &);
+    /**
+     * The default search engine to use for the configured one: a provider
+     * removed from KDE (its site gone) becomes "google"; anything else
+     * (none, a custom or a local provider) stays.
+     */
+    static QString defaultEngine(const QString &configured);
     static SearchProvider *findByKey(const QString &);
 private:
     QString m_desktopEntryName;

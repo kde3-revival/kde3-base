@@ -76,3 +76,30 @@ SearchProvider *SearchProvider::findByKey(const QString &key)
     return providers.count() ? new SearchProvider(providers[0]) : 0;
 }
 
+
+QString SearchProvider::defaultEngine(const QString &configured)
+{
+    // providers removed in 2026 (dead or parked sites)
+    static const char * const removed[] = {
+        "acronym", "alexa", "alexa_url", "alltheweb", "altavista", "austronaut", "backports",
+        "citeseer", "dmoz", "excite", "feedster", "freedb", "freshmeat", "gracenote", "grec",
+        "hotbot", "hyperdictionary", "hyperdictionary_thesaurus", "jeeves", "katatudo", "kde",
+        "kde_websvn", "lycos", "mamma", "metacrawler", "nl-telephone", "pgpkeys",
+        "ruby_application_archive", "seek", "technorati", "technoratitags", "tvtome", "uspto",
+        "vivisimo", "voila", "whatis", 0
+    };
+    if (configured.isEmpty())
+        return configured;
+    for (const char * const *r = removed; *r; ++r)
+        if (configured == QString::fromLatin1(*r))
+        {
+            SearchProvider *provider = findByDesktopName(configured);
+            if (provider)
+            {
+                delete provider;   // still there (a local copy): keep it
+                return configured;
+            }
+            return QString::fromLatin1("google");
+        }
+    return configured;
+}

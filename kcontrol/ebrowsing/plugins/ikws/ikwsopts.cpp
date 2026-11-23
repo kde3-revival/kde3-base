@@ -120,7 +120,7 @@ void FilterOptions::load( bool useDefaults )
 
     config.setGroup("General");
 
-    QString defaultSearchEngine = config.readEntry("DefaultSearchEngine");
+    QString defaultSearchEngine = SearchProvider::defaultEngine(config.readEntry("DefaultSearchEngine"));
 
     m_favoriteEngines.clear();
     m_favoriteEngines << "google" << "google_groups" << "google_news" << "webster" << "wikipedia";
