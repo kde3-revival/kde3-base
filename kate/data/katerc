@@ -1,2 +1,3 @@
 [KNewStuff]
-ProvidersUrl=http://kate.kde.org/share/providers.xml
+# No provider list: the old one (kate.kde.org/share/providers.xml, plain http)
+# is gone (no such host).
