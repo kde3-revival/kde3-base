@@ -165,13 +165,16 @@ bool KPrivacyManager::clearFavIcons()
 
 // The website data of the WPE WebKit browser part (Konqueror's other
 // engine), @p what: "cookies", "cache", "history" or "all".  Every
-// process with the part clears its browser session (its network process
-// deletes the data on disk too); if none has one, kwpeview deletes the
-// data on disk.  True if nothing failed (also without the part).
+// process with the part clears its browser session and answers when
+// WebKit is done (KWPEPartSettings::deleteWebsiteData: -1 failed, 0 no
+// session, 1 cleared a session that keeps nothing on disk, 2 cleared one
+// on disk, and so the data directory).  If none cleared the data on disk
+// and some is stored, "kwpeview --clear-website-data" deletes it.  True
+// if all of it is gone (also without the part).
 bool KPrivacyManager::clearWebKitData(const QString &what)
 {
   DCOPClient *client = kapp->dcopClient();
-  bool handled = false;
+  bool failed = false, storedCleared = false;
   QCStringList apps = client->registeredApplications();
   for ( QCStringList::Iterator it = apps.begin(); it != apps.end(); ++it )
   {
@@ -183,28 +186,36 @@ bool KPrivacyManager::clearWebKitData(const QString &what)
     QCString replyType;
     QDataStream arg(data, IO_WriteOnly);
     arg << what;
-    if (client->call(*it, "KWPEPartSettings", "clearWebsiteData(QString)", data, replyType, replyData)
-        && replyType == "bool")
+    int result = -1;
+    if (client->call(*it, "KWPEPartSettings", "deleteWebsiteData(QString)", data, replyType, replyData)
+        && replyType == "int")
     {
       QDataStream reply(replyData, IO_ReadOnly);
-      bool cleared = false;
-      reply >> cleared;
-      handled = handled || cleared;
+      reply >> result;
     }
+    if (result < 0)
+    {
+      kdWarning() << "WebKit website data of " << *it << " not cleared" << endl;
+      failed = true;
+    }
+    else if (result == 2)
+      storedCleared = true;
   }
-  if (handled)
-    return true;
+  if (storedCleared)
+    return !failed;
 
-  // Nothing stored (the part never used): nothing to do.
+  // Nothing stored (the part never used, or only sessions that keep
+  // nothing): nothing more to do.
   if (!QDir(locateLocal("data", "kwpepart/", false)).exists() &&
       !QDir(locateLocal("cache", "kwpepart/", false)).exists())
-    return true;
+    return !failed;
   QString kwpeview = KStandardDirs::findExe("kwpeview");
   if (kwpeview.isEmpty())
-    return true;   // no part installed
+    return false;   // stored data, but the part is not installed any more
   KProcess process;
   process << kwpeview << "--clear-website-data" << what;
-  return process.start(KProcess::Block) && process.normalExit() && process.exitStatus() == 0;
+  bool helped = process.start(KProcess::Block) && process.normalExit() && process.exitStatus() == 0;
+  return helped && !failed;
 }
 
 bool KPrivacyManager::isApplicationRegistered(const QString &appName)
