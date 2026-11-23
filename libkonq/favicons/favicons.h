@@ -90,9 +90,11 @@ k_dcop:
      * @param url the URL which will be associated with the icon
      * @param iconURL the URL the icon came from (its name in the cache)
      * @param data the icon as a PNG image, at most 1024 pixels
+     * @return whether it is stored (if not, do not name it: a following
+     *         setIconForURL() would download it)
      * @since KDE 3 revival
      */
-    ASYNC setIconData(const KURL &url, const KURL &iconURL, const QByteArray &data);
+    bool setIconData(const KURL &url, const KURL &iconURL, const QByteArray &data);
 
 k_dcop_signals:
     void iconChanged(bool isHost, QString hostOrURL, QString iconName);

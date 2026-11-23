@@ -432,28 +432,29 @@ bool FaviconsModule::storeIcon(const QImage &small, const QImage &large, const Q
     return smallIcon.save(iconFile, "PNG");
 }
 
-void FaviconsModule::setIconData(const KURL &url, const KURL &iconURL, const QByteArray &data)
+bool FaviconsModule::setIconData(const KURL &url, const KURL &iconURL, const QByteArray &data)
 {
     // A PNG the browser part made from the icon it loaded itself; the same
     // limits as for a download.
     QImage image;
     if (data.size() > 0x100000 || data.size() < 24 || memcmp(data.data(), "\x89PNG\r\n\x1a\n", 8) != 0)
-        return;
+        return false;
     const unsigned char *u = reinterpret_cast<const unsigned char *>(data.data());
     unsigned long w = (u[16] << 24) | (u[17] << 16) | (u[18] << 8) | u[19];
     unsigned long h = (u[20] << 24) | (u[21] << 16) | (u[22] << 8) | u[23];
     if (w > 1024 || h > 1024 || !image.loadFromData(data, "PNG") || image.isNull())
-        return;
+        return false;
 
     QString simplifiedURL = simplifyURL(url);
     QString iconName = "favicons/" + iconNameFromURL(iconURL);
     if (!storeIcon(image, image, iconName))
-        return;
+        return false;
     d->faviconsCache.insert(removeSlash(simplifiedURL), new QString(iconURL.url()));
     d->config->writeEntry(removeSlash(simplifiedURL), iconURL.url());
     d->config->sync();
     d->failedDownloads.remove(iconURL.url());
     emit iconChanged(false, simplifiedURL, iconName);
+    return true;
 }
 
 void FaviconsModule::slotInfoMessage(KIO::Job *job, const QString &msg)
