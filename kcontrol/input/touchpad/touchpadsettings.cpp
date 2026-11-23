@@ -342,7 +342,9 @@ DeviceList touchpads( Display *dpy )
 	return list;
 
     ErrorTrap trap( dpy );
-    int major = 2, minor = 0;
+    // 2.2: Qt asks for 2.2 on its display (smooth scrolling), and a client
+    // that asked for 2.2 or later gets BadValue when it asks for 2.0 or 2.1
+    int major = 2, minor = 2;
     if ( XIQueryVersion( dpy, &major, &minor ) != Success || major < 2 )
 	return list;
 
