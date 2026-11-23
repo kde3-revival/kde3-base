@@ -479,11 +479,26 @@ void KMiniPager::resizeEvent(QResizeEvent*)
 
 void KMiniPager::wheelEvent( QWheelEvent* e )
 {
+    // one desktop per 120 (one notch); smooth scrolling sends less
+    static int rest = 0;
+    static const void *restOwner = 0;
+    if ( restOwner != this ) {
+        restOwner = this;
+        rest = 0;
+    }
+    if ( ( rest > 0 && e->delta() < 0 ) || ( rest < 0 && e->delta() > 0 ) )
+        rest = 0; // the other direction starts over
+    rest += e->delta();
+    if (rest > -120 && rest < 120)
+        return;
+    bool down = rest < 0;
+    rest += down ? 120 : -120;
+
     int newDesk;
     int desktops = KWin::numberOfDesktops();
     if (m_kwin->numberOfViewports(0).width() * m_kwin->numberOfViewports(0).height() > 1 )
         desktops = m_kwin->numberOfViewports(0).width() * m_kwin->numberOfViewports(0).height();
-    if (e->delta() < 0)
+    if (down)
     {
         newDesk = m_curDesk % desktops + 1;
     }

@@ -1622,12 +1622,26 @@ void ClockApplet::mousePressEvent(QMouseEvent *ev)
 
 void ClockApplet::wheelEvent(QWheelEvent* e)
 {
-    if (e->delta() < 0)
+    // one zone per 120 (one notch); smooth scrolling sends less
+    static int rest = 0;
+    static const void *restOwner = 0;
+    if ( restOwner != this ) {
+        restOwner = this;
+        rest = 0;
+    }
+    if ( ( rest > 0 && e->delta() < 0 ) || ( rest < 0 && e->delta() > 0 ) )
+        rest = 0; // the other direction starts over
+    rest += e->delta();
+    if (rest > -120 && rest < 120)
+        return;
+    if (rest < 0)
     {
+        rest += 120;
         prevZone();
     }
     else
     {
+        rest -= 120;
         nextZone();
     }
 

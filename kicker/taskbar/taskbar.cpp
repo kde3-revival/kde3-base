@@ -1226,12 +1226,22 @@ void TaskBar::activateNextTask(bool forward)
 
 void TaskBar::wheelEvent(QWheelEvent* e)
 {
-    if (e->delta() > 0)
+    // one task per 120 (one notch); smooth scrolling sends less
+    static int rest = 0;
+    static const void *restOwner = 0;
+    if ( restOwner != this ) {
+        restOwner = this;
+        rest = 0;
+    }
+    if ( ( rest > 0 && e->delta() < 0 ) || ( rest < 0 && e->delta() > 0 ) )
+        rest = 0; // the other direction starts over
+    rest += e->delta();
+    for (; rest >= 120; rest -= 120)
     {
         // scroll away from user, previous task
         activateNextTask(false);
     }
-    else
+    for (; rest <= -120; rest += 120)
     {
         // scroll towards user, next task
         activateNextTask(true);

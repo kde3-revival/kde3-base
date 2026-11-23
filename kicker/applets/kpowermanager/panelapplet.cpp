@@ -260,7 +260,21 @@ void PanelApplet::wheelEvent(QWheelEvent *e)
 
     // steps of 5%: the raw levels of sysfs are too fine (often 0..10^5)
     int step = KMAX(1, max / 20);
-    int level = backlight.brightness() + step * (e->delta() / 120);
+    // one step per 120 (one notch); smooth scrolling sends less
+    static int rest = 0;
+    static const void *restOwner = 0;
+    if ( restOwner != this ) {
+        restOwner = this;
+        rest = 0;
+    }
+    if ( ( rest > 0 && e->delta() < 0 ) || ( rest < 0 && e->delta() > 0 ) )
+        rest = 0; // the other direction starts over
+    rest += e->delta();
+    int notches = rest / 120;
+    rest -= notches * 120;
+    if(notches == 0)
+        return;
+    int level = backlight.brightness() + step * notches;
     level = KMAX(backlight.minBrightness(), KMIN(max, level));
 
     if(level != backlight.brightness())
