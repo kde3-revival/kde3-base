@@ -108,6 +108,8 @@ Privacy::Privacy(QWidget *parent, const char *name)
       i18n("Quick Start Menu"),QCheckListItem::CheckBox);
   clearFavIcons = new QCheckListItem(webbrowsingCLI,
       i18n("Favorite Icons"),QCheckListItem::CheckBox);
+  clearWebKitData = new QCheckListItem(webbrowsingCLI,
+      i18n("WebKit Website Data"),QCheckListItem::CheckBox);
 
   QWhatsThis::add(sw, i18n("Check all cleanup actions you would like to perform. These will be executed by pressing the button below"));
   QWhatsThis::add(cleaningDialog->cleanupButton, i18n("Immediately performs the cleanup actions selected above"));
@@ -122,6 +124,7 @@ Privacy::Privacy(QWidget *parent, const char *name)
   clearRecentDocuments->setText(1, i18n("Clears the list of recently used documents from the KDE applications menu"));
   clearQuickStartMenu->setText(1, i18n("Clears the entries from the list of recently started applications"));
   clearFavIcons->setText(1, i18n("Clears the FavIcons cached from visited websites"));
+  clearWebKitData->setText(1, i18n("Clears everything websites stored in the WebKit engine: cookies, local storage, databases, service workers, caches"));
 
   connect(sw, SIGNAL(selectionChanged()), SLOT(changed()));
 
@@ -136,6 +139,7 @@ Privacy::Privacy(QWidget *parent, const char *name)
   checklist.append(clearRecentDocuments);
   checklist.append(clearQuickStartMenu);
   checklist.append(clearFavIcons);
+  checklist.append(clearWebKitData);
 
   connect(cleaningDialog->cleanupButton, SIGNAL(clicked()), SLOT(cleanup()));
   connect(cleaningDialog->selectAllButton, SIGNAL(clicked()), SLOT(selectAll()));
@@ -175,6 +179,7 @@ void Privacy::load(bool useDefaults)
     clearRecentDocuments->setOn(c->readBoolEntry("ClearRecentDocuments", true));
     clearQuickStartMenu->setOn(c->readBoolEntry("ClearQuickStartMenu", true));
     clearFavIcons->setOn(c->readBoolEntry("ClearFavIcons", true));
+    clearWebKitData->setOn(c->readBoolEntry("ClearWebKitData", true));
   }
 
   {
@@ -210,6 +215,7 @@ void Privacy::save()
     c->writeEntry("ClearRecentDocuments", clearRecentDocuments->isOn());
     c->writeEntry("ClearQuickStartMenu", clearQuickStartMenu->isOn());
     c->writeEntry("ClearFavIcons", clearFavIcons->isOn());
+    c->writeEntry("ClearWebKitData", clearWebKitData->isOn());
   }
 
   {
@@ -272,17 +278,30 @@ void Privacy::cleanup()
       if(item == clearSavedClipboardContents)
         error = !m_privacymanager->clearSavedClipboardContents();
 
+      // Cookies, cache and history: also those of the WebKit engine
       if(item == clearAllCookies)
-        error = !m_privacymanager->clearAllCookies();
+      {
+        bool kde = m_privacymanager->clearAllCookies();
+        bool webkit = m_privacymanager->clearWebKitData("cookies");
+        error = !kde || !webkit;
+      }
 
       if(item == clearFormCompletion)
         error = !m_privacymanager->clearFormCompletion();
 
       if(item == clearWebCache)
-        error = !m_privacymanager->clearWebCache();
+      {
+        bool kde = m_privacymanager->clearWebCache();
+        bool webkit = m_privacymanager->clearWebKitData("cache");
+        error = !kde || !webkit;
+      }
 
       if(item == clearWebHistory)
-        error = !m_privacymanager->clearWebHistory();
+      {
+        bool kde = m_privacymanager->clearWebHistory();
+        bool webkit = m_privacymanager->clearWebKitData("history");
+        error = !kde || !webkit;
+      }
 
       if(item == clearRecentDocuments)
         error = !m_privacymanager->clearRecentDocuments();
@@ -292,6 +311,9 @@ void Privacy::cleanup()
 
       if(item == clearFavIcons)
         error = m_privacymanager->clearFavIcons();
+
+      if(item == clearWebKitData)
+        error = !m_privacymanager->clearWebKitData("all");
 
       if(error)
       {

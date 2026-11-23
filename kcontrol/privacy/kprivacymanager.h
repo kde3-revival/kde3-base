@@ -45,6 +45,7 @@ public:
     bool clearQuickStartMenu() const;
     bool clearRecentDocuments() const;
     bool clearFavIcons();
+    bool clearWebKitData(const QString &what);
 
 private:
     bool isApplicationRegistered(const QString &appName);

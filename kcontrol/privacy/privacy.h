@@ -66,6 +66,7 @@ private:
     QCheckListItem *clearRecentDocuments;
     QCheckListItem *clearQuickStartMenu;
     QCheckListItem *clearFavIcons;
+    QCheckListItem *clearWebKitData;
     //QCheckListItem *clearFileDialogHistory;
 
 
