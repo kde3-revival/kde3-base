@@ -311,6 +311,9 @@ private:
     bool possibleTripleClick;  // is set in mouseDoubleClickEvent and deleted
                                // after QApplication::doubleClickInterval() delay
 
+    int m_wheelDelta;          // wheel movement not yet used, in 1/120 notch
+                               // (in 1/120 line while mouse_marks)
+
     static bool s_antialias;   // do we antialias or not
     static bool s_standalone;  // are we part of a standalone konsole?
 

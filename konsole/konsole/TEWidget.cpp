@@ -376,6 +376,7 @@ TEWidget::TEWidget(QWidget *parent, const char *name)
 ,isFixedSize(false)
 ,m_drop(0)
 ,possibleTripleClick(false)
+,m_wheelDelta(0)
 ,mResizeWidget(0)
 ,mResizeLabel(0)
 ,mResizeTimer(0)
@@ -1896,20 +1897,50 @@ void TEWidget::mouseDoubleClickEvent(QMouseEvent* ev)
   QTimer::singleShot(QApplication::doubleClickInterval(),this,SLOT(tripleClickTimeout()));
 }
 
+/*
+   The delta of a wheel event is 120 for one notch of a mouse wheel; a
+   touchpad (smooth scrolling) sends many events with smaller deltas.
+   They add up: the history scrolls by whole lines as soon as the sum
+   allows (one notch scrolls as many lines as before), and a program
+   that tracks the mouse gets one wheel button per whole notch.
+*/
 void TEWidget::wheelEvent( QWheelEvent* ev )
 {
   if (ev->orientation() != Qt::Vertical)
     return;
 
+  ev->accept();
+  // the other direction starts over
+  if ( ( m_wheelDelta > 0 && ev->delta() < 0 ) || ( m_wheelDelta < 0 && ev->delta() > 0 ) )
+    m_wheelDelta = 0;
+
   if ( mouse_marks )
-    QApplication::sendEvent(scrollbar, ev);
+  {
+    // the lines of one notch, as QScrollBar::wheelEvent
+    int step = QMIN( QApplication::wheelScrollLines() * scrollbar->lineStep(),
+                     scrollbar->pageStep() );
+    if ( ev->state() & ( ControlButton | ShiftButton ) )
+      step = scrollbar->pageStep();
+    m_wheelDelta += ev->delta() * step;
+    int lines = m_wheelDelta / 120; // towards zero
+    if ( lines == 0 )
+      return;
+    m_wheelDelta -= lines * 120;
+    scrollbar->setValue( scrollbar->value() - lines );
+  }
   else
   {
+    m_wheelDelta += ev->delta();
+    int notches = m_wheelDelta / 120; // towards zero
+    if ( notches == 0 )
+      return;
+    m_wheelDelta -= notches * 120;
     QPoint tL  = contentsRect().topLeft();
     int    tLx = tL.x();
     int    tLy = tL.y();
     QPoint pos = QPoint((ev->x()-tLx-bX)/font_w,(ev->y()-tLy-bY)/font_h);
-    emit mouseSignal( ev->delta() > 0 ? 4 : 5, pos.x() + 1, pos.y() + 1 +scrollbar->value() -scrollbar->maxValue(), 0 );
+    for ( int i = 0; i < QABS( notches ); i++ )
+      emit mouseSignal( notches > 0 ? 4 : 5, pos.x() + 1, pos.y() + 1 +scrollbar->value() -scrollbar->maxValue(), 0 );
   }
 }
 
@@ -2006,6 +2037,7 @@ void TEWidget::setWordCharacters(QString wc)
 
 void TEWidget::setMouseMarks(bool on)
 {
+  m_wheelDelta = 0;
   mouse_marks = on;
   setCursor( mouse_marks ? ibeamCursor : arrowCursor );
 }
