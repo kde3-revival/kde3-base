@@ -351,6 +351,15 @@ if(HAVE_XDAMAGE AND X11_Xrender_FOUND)
   endif()
 endif()
 
+# kwin_wayland, KWin as a Wayland compositor (kde3-packaging
+# docs/kwin3-wayland-design.md): wlroots 0.20
+set(KWIN_HAVE_WAYLAND 0)
+pkg_check_modules(KWIN_WLROOTS QUIET IMPORTED_TARGET
+  wlroots-0.20 wayland-server wayland-protocols xkbcommon pixman-1 libdrm libudev)
+if(KWIN_WLROOTS_FOUND)
+  set(KWIN_HAVE_WAYLAND 1)
+endif()
+
 # ---- ksysguard (ksysguard/configure.in.in, ksysguardd/configure.in.in) ---
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   set(KSYSGUARDD_UNAME Linux)
@@ -942,6 +951,7 @@ foreach(_what
     "HAVE_XDAMAGE:KDE3_WITH_COMPOSITE:Xcomposite, Xdamage and Xfixes (KWin compositing, window contents in the overview)"
     "HAVE_XPRESENT:-:Xpresent (tear-free KWin overview)"
     "KWIN_OVERVIEW_XI2:-:Xi 1.7 and Xrandr 1.5 (KWin overview: Super key, hot corner of the primary monitor)"
+    "KWIN_HAVE_WAYLAND:-:wlroots 0.20 (kwin_wayland, KWin as a Wayland compositor)"
     "KWIN_HAVE_GLES:-:EGL, GLESv2, GBM, libdrm, xcb-dri3, xcb-sync, xshmfence (GPU compositing in KWin; else XRender)"
     "HAVE_XINERAMA:KDE3_WITH_XINERAMA:Xinerama (ksplashsimple)"
     "HAVE_DPMS:KDE3_WITH_DPMS:DPMS (power saving)"

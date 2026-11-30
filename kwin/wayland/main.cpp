@@ -1,0 +1,91 @@
+/*****************************************************************
+ KWin - the KDE window manager
+ This file is part of the KDE project.
+
+Copyright (C) 2026 The KDE3 revival project
+
+You can Freely distribute this program under the GNU General Public
+License. See the file "COPYING" for the exact licensing terms.
+******************************************************************/
+
+/*
+ kwin_wayland: KWin as a Wayland compositor (stage F0, see server.h).
+
+   kwin_wayland [--exec COMMAND]...
+
+ The backend comes from WLR_BACKENDS (wlroots' autodetection by default:
+ DRM/KMS on a TTY, a window inside a Wayland or X11 session); headless
+ with WLR_BACKENDS=headless (WLR_HEADLESS_OUTPUTS=n outputs).
+ Every COMMAND runs through /bin/sh once the compositor runs, with
+ WAYLAND_DISPLAY set.
+*/
+
+#include <qapplication.h>
+#include <qstringlist.h>
+
+#include <errno.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include "server.h"
+
+static void reapChildren( int )
+    {
+    int saved = errno;
+    while( waitpid( -1, NULL, WNOHANG ) > 0 )
+        ;
+    errno = saved;
+    }
+
+static void runCommand( const char* command )
+    {
+    pid_t pid = fork();
+    if( pid == 0 )
+        {
+        setsid();
+        signal( SIGCHLD, SIG_DFL );
+        execl( "/bin/sh", "/bin/sh", "-c", command, (char*) NULL );
+        _exit( 127 );
+        }
+    }
+
+int main( int argc, char* argv[] )
+    {
+    QStringList commands;
+    for( int i = 1; i < argc; ++i )
+        {
+        if( strcmp( argv[ i ], "--exec" ) == 0 && i + 1 < argc )
+            commands.append( QString::fromLocal8Bit( argv[ ++i ] ));
+        else if( strcmp( argv[ i ], "--help" ) == 0 || strcmp( argv[ i ], "-h" ) == 0 )
+            {
+            printf( "Usage: kwin_wayland [--exec COMMAND]...\n"
+                    "KWin as a Wayland compositor (early stage: no decorations yet).\n"
+                    "Environment: WLR_BACKENDS (drm, wayland, x11, headless), XKB_DEFAULT_LAYOUT...,\n"
+                    "XCURSOR_THEME, XCURSOR_SIZE, KWIN_WAYLAND_CONTROL (the test driver's fifo).\n" );
+            return 0;
+            }
+        else
+            {
+            fprintf( stderr, "kwin_wayland: unknown argument %s (see --help)\n", argv[ i ] );
+            return 1;
+            }
+        }
+
+    wlr_log_init( getenv( "KWIN_WAYLAND_DEBUG" ) ? WLR_DEBUG : WLR_ERROR, NULL );
+    signal( SIGPIPE, SIG_IGN );
+    signal( SIGCHLD, reapChildren );
+
+    // no window system for Qt here: the compositor is the window system
+    // (KWin's own windows come with the "internal" Qt platform, stage F1)
+    QApplication app( argc, argv, false );
+    KWinWayland::Server server;
+    if( !server.start())
+        return 1;
+    for( QStringList::ConstIterator it = commands.begin(); it != commands.end(); ++it )
+        runCommand(( *it ).local8Bit());
+    return app.exec();
+    }

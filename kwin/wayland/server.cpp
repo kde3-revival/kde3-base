@@ -1,0 +1,1351 @@
+/*****************************************************************
+ KWin - the KDE window manager
+ This file is part of the KDE project.
+
+Copyright (C) 2026 The KDE3 revival project
+
+You can Freely distribute this program under the GNU General Public
+License. See the file "COPYING" for the exact licensing terms.
+******************************************************************/
+
+#include "server.h"
+
+#include <qapplication.h>
+#include <qeventloop.h>
+#include <qimage.h>
+#include <qsocketnotifier.h>
+#include <qstringlist.h>
+#include <qvaluelist.h>
+
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/input-event-codes.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+namespace KWinWayland
+{
+
+// ---------------------------------------------------------------- Output
+
+Output::Output( Server* s, wlr_output* o )
+    : server( s ), output( o ), scene_output( 0 ), background( 0 )
+    {
+    frame_l.connect( &o->events.frame, this, &Output::frame );
+    request_state_l.connect( &o->events.request_state, this, &Output::requestState );
+    destroy_l.connect( &o->events.destroy, this, &Output::destroy );
+    }
+
+Output::~Output()
+    {
+    if( background != NULL )
+        wlr_scene_node_destroy( &background->node );
+    frame_l.disconnect();
+    request_state_l.disconnect();
+    destroy_l.disconnect();
+    }
+
+void Output::frame( void* )
+    {
+    if( !shot.isEmpty())
+        {
+        server->takeShot( this );
+        }
+    else
+        wlr_scene_output_commit( scene_output, NULL );
+    timespec now;
+    clock_gettime( CLOCK_MONOTONIC, &now );
+    wlr_scene_output_send_frame_done( scene_output, &now );
+    }
+
+// the nested backends ask for a new size when their window is resized
+void Output::requestState( void* data )
+    {
+    const wlr_output_event_request_state* event = static_cast< const wlr_output_event_request_state* >( data );
+    wlr_output_commit_state( output, event->state );
+    updateBackground();
+    }
+
+// KDE 3's default desktop colour, under the windows of the output
+void Output::updateBackground()
+    {
+    wlr_box box;
+    wlr_output_layout_get_box( server->output_layout, output, &box );
+    if( background == NULL )
+        {
+        static const float color[ 4 ] = { 0x30 / 255.0f, 0x5a / 255.0f, 0x8c / 255.0f, 1.0f };
+        background = wlr_scene_rect_create( server->background_tree, box.width, box.height, color );
+        }
+    wlr_scene_rect_set_size( background, box.width, box.height );
+    wlr_scene_node_set_position( &background->node, box.x, box.y );
+    }
+
+void Output::destroy( void* )
+    {
+    server->outputDestroyed( this );
+    }
+
+// ---------------------------------------------------------------- View
+
+View::View( Server* s, wlr_xdg_toplevel* t )
+    : id( 0 ), server( s ), toplevel( t ), tree( 0 ), x( 0 ), y( 0 ), mapped( false ),
+      minimized( false ), has_restore( false ), pending_move_x( 0 ), pending_move_y( 0 ),
+      pending_edges( 0 )
+    {
+    memset( &restore, 0, sizeof( restore ));
+    tree = wlr_scene_xdg_surface_create( server->windows_tree, t->base );
+    tree->node.data = this;
+    t->base->data = tree; // the parent of its popups
+    wlr_scene_node_set_enabled( &tree->node, false ); // shown when mapped
+    map_l.connect( &t->base->surface->events.map, this, &View::map );
+    unmap_l.connect( &t->base->surface->events.unmap, this, &View::unmap );
+    commit_l.connect( &t->base->surface->events.commit, this, &View::commit );
+    destroy_l.connect( &t->events.destroy, this, &View::destroy );
+    move_l.connect( &t->events.request_move, this, &View::requestMove );
+    resize_l.connect( &t->events.request_resize, this, &View::requestResize );
+    maximize_l.connect( &t->events.request_maximize, this, &View::requestMaximize );
+    fullscreen_l.connect( &t->events.request_fullscreen, this, &View::requestFullscreen );
+    minimize_l.connect( &t->events.request_minimize, this, &View::requestMinimize );
+    title_l.connect( &t->events.set_title, this, &View::setTitle );
+    }
+
+View::~View()
+    {
+    }
+
+QString View::title() const
+    {
+    return QString::fromUtf8( toplevel->title ? toplevel->title : "" );
+    }
+
+QString View::appId() const
+    {
+    return QString::fromUtf8( toplevel->app_id ? toplevel->app_id : "" );
+    }
+
+wlr_box View::geometry() const
+    {
+    wlr_box b = toplevel->base->geometry;
+    b.x = x + b.x;
+    b.y = y + b.y;
+    return b;
+    }
+
+void View::setPosition( int nx, int ny )
+    {
+    x = nx;
+    y = ny;
+    wlr_scene_node_set_position( &tree->node, x, y );
+    }
+
+void View::setGeometry( const wlr_box& b )
+    {
+    const wlr_box& g = toplevel->base->geometry;
+    setPosition( b.x - g.x, b.y - g.y );
+    wlr_xdg_toplevel_set_size( toplevel, b.width, b.height );
+    }
+
+void View::map( void* )
+    {
+    mapped = true;
+    server->viewMapped( this );
+    }
+
+void View::unmap( void* )
+    {
+    mapped = false;
+    server->viewUnmapped( this );
+    }
+
+void View::commit( void* )
+    {
+    if( toplevel->base->initial_commit )
+        {
+        // the client chooses its size; Alt+drag and the edges change it later
+        wlr_xdg_toplevel_set_wm_capabilities( toplevel,
+            WLR_XDG_TOPLEVEL_WM_CAPABILITIES_MAXIMIZE | WLR_XDG_TOPLEVEL_WM_CAPABILITIES_FULLSCREEN
+            | WLR_XDG_TOPLEVEL_WM_CAPABILITIES_MINIMIZE );
+        wlr_xdg_toplevel_set_size( toplevel, 0, 0 );
+        return;
+        }
+    // a resize from the left or top edge keeps the opposite edge in place:
+    // the position follows the size the client really took
+    if( pending_edges != 0 )
+        {
+        const wlr_box& g = toplevel->base->geometry;
+        int nx = x, ny = y;
+        if( pending_edges & WLR_EDGE_LEFT )
+            nx = pending_move_x - g.width - g.x;
+        if( pending_edges & WLR_EDGE_TOP )
+            ny = pending_move_y - g.height - g.y;
+        setPosition( nx, ny );
+        }
+    }
+
+void View::destroy( void* )
+    {
+    map_l.disconnect();
+    unmap_l.disconnect();
+    commit_l.disconnect();
+    destroy_l.disconnect();
+    move_l.disconnect();
+    resize_l.disconnect();
+    maximize_l.disconnect();
+    fullscreen_l.disconnect();
+    minimize_l.disconnect();
+    title_l.disconnect();
+    server->viewDestroyed( this );
+    }
+
+void View::requestMove( void* )
+    {
+    server->beginInteractive( this, true, 0 );
+    }
+
+void View::requestResize( void* data )
+    {
+    const wlr_xdg_toplevel_resize_event* event = static_cast< const wlr_xdg_toplevel_resize_event* >( data );
+    server->beginInteractive( this, false, event->edges );
+    }
+
+void View::requestMaximize( void* )
+    {
+    if( !toplevel->base->initialized )
+        return;
+    server->maximize( this, toplevel->requested.maximized );
+    }
+
+void View::requestFullscreen( void* )
+    {
+    if( !toplevel->base->initialized )
+        return;
+    server->fullscreen( this, toplevel->requested.fullscreen );
+    }
+
+void View::requestMinimize( void* )
+    {
+    server->minimize( this );
+    }
+
+void View::setTitle( void* )
+    {
+    if( mapped )
+        server->log( "TITLE %d %s", id, title().utf8().data());
+    }
+
+// ---------------------------------------------------------------- Popup
+
+Popup::Popup( Server* s, wlr_xdg_popup* p )
+    : server( s ), popup( p )
+    {
+    wlr_xdg_surface* parent = wlr_xdg_surface_try_from_wlr_surface( p->parent );
+    wlr_scene_tree* parent_tree = parent ? static_cast< wlr_scene_tree* >( parent->data ) : NULL;
+    if( parent_tree != NULL )
+        p->base->data = wlr_scene_xdg_surface_create( parent_tree, p->base );
+    commit_l.connect( &p->base->surface->events.commit, this, &Popup::commit );
+    destroy_l.connect( &p->events.destroy, this, &Popup::destroy );
+    }
+
+void Popup::commit( void* )
+    {
+    if( !popup->base->initial_commit )
+        return;
+    // keep the popup on the output of its toplevel (in toplevel coordinates)
+    wlr_xdg_surface* root = popup->base;
+    while( root->role == WLR_XDG_SURFACE_ROLE_POPUP && root->popup->parent != NULL )
+        {
+        wlr_xdg_surface* parent = wlr_xdg_surface_try_from_wlr_surface( root->popup->parent );
+        if( parent == NULL )
+            break;
+        root = parent;
+        }
+    View* v = NULL;
+    if( root->role == WLR_XDG_SURFACE_ROLE_TOPLEVEL )
+        {
+        wlr_scene_tree* t = static_cast< wlr_scene_tree* >( root->data );
+        if( t != NULL )
+            v = static_cast< View* >( t->node.data );
+        }
+    if( v != NULL )
+        {
+        wlr_box area = server->outputArea( v );
+        area.x -= v->x;
+        area.y -= v->y;
+        wlr_xdg_popup_unconstrain_from_box( popup, &area );
+        }
+    wlr_xdg_surface_schedule_configure( popup->base );
+    }
+
+void Popup::destroy( void* )
+    {
+    commit_l.disconnect();
+    destroy_l.disconnect();
+    server->popupDestroyed( this );
+    }
+
+// ---------------------------------------------------------------- Keyboard
+
+Keyboard::Keyboard( Server* s, wlr_keyboard* k, bool configure )
+    : server( s ), keyboard( k )
+    {
+    if( configure )
+        {
+        // the layout from $XKB_DEFAULT_RULES/MODEL/LAYOUT/VARIANT/OPTIONS
+        // (kxkbrc in a later stage)
+        xkb_context* ctx = xkb_context_new( XKB_CONTEXT_NO_FLAGS );
+        xkb_keymap* keymap = xkb_keymap_new_from_names( ctx, NULL, XKB_KEYMAP_COMPILE_NO_FLAGS );
+        wlr_keyboard_set_keymap( k, keymap );
+        xkb_keymap_unref( keymap );
+        xkb_context_unref( ctx );
+        // KDE's defaults (kcmkeyboard: delay 600 ms, 25/s)
+        wlr_keyboard_set_repeat_info( k, 25, 600 );
+        }
+    modifiers_l.connect( &k->events.modifiers, this, &Keyboard::modifiers );
+    key_l.connect( &k->events.key, this, &Keyboard::key );
+    destroy_l.connect( &k->base.events.destroy, this, &Keyboard::destroy );
+    wlr_seat_set_keyboard( server->seat, k );
+    }
+
+Keyboard::~Keyboard()
+    {
+    modifiers_l.disconnect();
+    key_l.disconnect();
+    destroy_l.disconnect();
+    }
+
+void Keyboard::modifiers( void* )
+    {
+    wlr_seat_set_keyboard( server->seat, keyboard );
+    wlr_seat_keyboard_notify_modifiers( server->seat, &keyboard->modifiers );
+    }
+
+void Keyboard::key( void* data )
+    {
+    const wlr_keyboard_key_event* event = static_cast< const wlr_keyboard_key_event* >( data );
+    uint32_t keycode = event->keycode + 8; // evdev -> xkb
+    const xkb_keysym_t* syms;
+    int nsyms = xkb_state_key_get_syms( keyboard->xkb_state, keycode, &syms );
+    uint32_t mods = wlr_keyboard_get_modifiers( keyboard );
+    bool handled = false;
+    if( event->state == WL_KEYBOARD_KEY_STATE_PRESSED )
+        {
+        for( int i = 0; i < nsyms && !handled; ++i )
+            handled = server->handleShortcut( mods, syms[ i ] );
+        }
+    if( !handled )
+        {
+        wlr_seat_set_keyboard( server->seat, keyboard );
+        wlr_seat_keyboard_notify_key( server->seat, event->time_msec, event->keycode, event->state );
+        }
+    }
+
+void Keyboard::destroy( void* )
+    {
+    server->keyboardDestroyed( this );
+    }
+
+// ---------------------------------------------------------------- Server
+
+Server::Server()
+    : display( 0 ), backend( 0 ), session( 0 ), renderer( 0 ), allocator( 0 ), scene( 0 ),
+      background_tree( 0 ), windows_tree( 0 ),
+      scene_layout( 0 ), output_layout( 0 ), xdg_shell( 0 ), cursor( 0 ), cursor_mgr( 0 ),
+      seat( 0 ), virtual_keyboard( 0 ), socket( 0 ), notifier( 0 ), control_notifier( 0 ),
+      control_fd( -1 ), next_id( 1 ), grab_mode( GrabNone ), grab_view( 0 ), grab_x( 0 ),
+      grab_y( 0 ), grab_edges( 0 ), virtual_keyboard_mgr( 0 )
+    {
+    memset( &grab_geometry, 0, sizeof( grab_geometry ));
+    outputs.setAutoDelete( true );
+    keyboards.setAutoDelete( false );
+    }
+
+Server::~Server()
+    {
+    if( display != NULL )
+        wl_display_destroy_clients( display );
+    // wlroots asserts that nobody listens any more when an object goes away
+    new_output_l.disconnect();
+    new_input_l.disconnect();
+    new_virtual_keyboard_l.disconnect();
+    new_toplevel_l.disconnect();
+    new_popup_l.disconnect();
+    cursor_motion_l.disconnect();
+    cursor_motion_absolute_l.disconnect();
+    cursor_button_l.disconnect();
+    cursor_axis_l.disconnect();
+    cursor_frame_l.disconnect();
+    request_cursor_l.disconnect();
+    request_selection_l.disconnect();
+    request_primary_selection_l.disconnect();
+    keyboards.setAutoDelete( true );
+    keyboards.clear();
+    if( virtual_keyboard != NULL )
+        {
+        wlr_keyboard* k = virtual_keyboard->keyboard;
+        delete virtual_keyboard;
+        wlr_keyboard_finish( k );
+        delete k;
+        }
+    if( cursor_mgr != NULL )
+        wlr_xcursor_manager_destroy( cursor_mgr );
+    if( cursor != NULL )
+        wlr_cursor_destroy( cursor );
+    outputs.clear();
+    if( backend != NULL )
+        wlr_backend_destroy( backend );
+    if( scene != NULL )
+        wlr_scene_node_destroy( &scene->tree.node );
+    if( allocator != NULL )
+        wlr_allocator_destroy( allocator );
+    if( renderer != NULL )
+        wlr_renderer_destroy( renderer );
+    if( display != NULL )
+        wl_display_destroy( display );
+    }
+
+void Server::log( const char* fmt, ... )
+    {
+    va_list ap;
+    va_start( ap, fmt );
+    fprintf( stderr, "KWL: " );
+    vfprintf( stderr, fmt, ap );
+    fprintf( stderr, "\n" );
+    va_end( ap );
+    }
+
+uint32_t Server::now() const
+    {
+    timespec t;
+    clock_gettime( CLOCK_MONOTONIC, &t );
+    return t.tv_sec * 1000 + t.tv_nsec / 1000000;
+    }
+
+bool Server::start()
+    {
+    display = wl_display_create();
+    wl_event_loop* loop = wl_display_get_event_loop( display );
+    backend = wlr_backend_autocreate( loop, &session );
+    if( backend == NULL )
+        {
+        log( "ERROR cannot create the wlroots backend" );
+        return false;
+        }
+    renderer = wlr_renderer_autocreate( backend );
+    if( renderer == NULL )
+        {
+        log( "ERROR cannot create the renderer" );
+        return false;
+        }
+    wlr_renderer_init_wl_display( renderer, display );
+    allocator = wlr_allocator_autocreate( backend, renderer );
+    if( allocator == NULL )
+        {
+        log( "ERROR cannot create the allocator" );
+        return false;
+        }
+
+    wlr_compositor_create( display, 6, renderer );
+    wlr_subcompositor_create( display );
+    wlr_data_device_manager_create( display );
+    wlr_primary_selection_v1_device_manager_create( display );
+    wlr_viewporter_create( display );
+
+    output_layout = wlr_output_layout_create( display );
+    wlr_xdg_output_manager_v1_create( display, output_layout );
+    // screenshots (ksnapshot, grim) for now without asking: stage F5
+    // limits them to privileged clients
+    wlr_screencopy_manager_v1_create( display );
+    virtual_keyboard_mgr = wlr_virtual_keyboard_manager_v1_create( display );
+    new_virtual_keyboard_l.connect( &virtual_keyboard_mgr->events.new_virtual_keyboard, this,
+        &Server::newVirtualKeyboard );
+
+    new_output_l.connect( &backend->events.new_output, this, &Server::newOutput );
+
+    scene = wlr_scene_create();
+    scene_layout = wlr_scene_attach_output_layout( scene, output_layout );
+    background_tree = wlr_scene_tree_create( &scene->tree );
+    windows_tree = wlr_scene_tree_create( &scene->tree );
+
+    xdg_shell = wlr_xdg_shell_create( display, 6 );
+    new_toplevel_l.connect( &xdg_shell->events.new_toplevel, this, &Server::newToplevel );
+    new_popup_l.connect( &xdg_shell->events.new_popup, this, &Server::newPopup );
+
+    cursor = wlr_cursor_create();
+    wlr_cursor_attach_output_layout( cursor, output_layout );
+    const char* theme = getenv( "XCURSOR_THEME" );
+    const char* size = getenv( "XCURSOR_SIZE" );
+    cursor_mgr = wlr_xcursor_manager_create( theme, size ? atoi( size ) : 24 );
+    cursor_motion_l.connect( &cursor->events.motion, this, &Server::cursorMotion );
+    cursor_motion_absolute_l.connect( &cursor->events.motion_absolute, this, &Server::cursorMotionAbsolute );
+    cursor_button_l.connect( &cursor->events.button, this, &Server::cursorButton );
+    cursor_axis_l.connect( &cursor->events.axis, this, &Server::cursorAxis );
+    cursor_frame_l.connect( &cursor->events.frame, this, &Server::cursorFrame );
+
+    new_input_l.connect( &backend->events.new_input, this, &Server::newInput );
+    seat = wlr_seat_create( display, "seat0" );
+    request_cursor_l.connect( &seat->events.request_set_cursor, this, &Server::requestCursor );
+    request_selection_l.connect( &seat->events.request_set_selection, this, &Server::requestSelection );
+    request_primary_selection_l.connect( &seat->events.request_set_primary_selection, this,
+        &Server::requestPrimarySelection );
+
+    socket = wl_display_add_socket_auto( display );
+    if( socket == NULL )
+        {
+        log( "ERROR cannot create the Wayland socket" );
+        return false;
+        }
+    if( !wlr_backend_start( backend ))
+        {
+        log( "ERROR cannot start the backend" );
+        return false;
+        }
+    setenv( "WAYLAND_DISPLAY", socket, true );
+
+    // Qt's event loop drives wlroots' (see server.h)
+    notifier = new QSocketNotifier( wl_event_loop_get_fd( loop ), QSocketNotifier::Read, this );
+    connect( notifier, SIGNAL( activated( int )), SLOT( dispatch()));
+    connect( qApp->eventLoop(), SIGNAL( aboutToBlock()), SLOT( aboutToBlock()));
+
+    const char* control_path = getenv( "KWIN_WAYLAND_CONTROL" );
+    if( control_path != NULL && *control_path )
+        {
+        // O_RDWR: the fifo never reports EOF when a writer goes away
+        control_fd = open( control_path, O_RDWR | O_NONBLOCK | O_CLOEXEC );
+        if( control_fd < 0 )
+            log( "ERROR cannot open KWIN_WAYLAND_CONTROL %s: %s", control_path, strerror( errno ));
+        else
+            {
+            control_notifier = new QSocketNotifier( control_fd, QSocketNotifier::Read, this );
+            connect( control_notifier, SIGNAL( activated( int )), SLOT( control()));
+            // a keyboard for the test driver, also when there is none
+            wlr_keyboard* k = new wlr_keyboard();
+            static const wlr_keyboard_impl impl = { "kwin-test-keyboard", NULL };
+            wlr_keyboard_init( k, &impl, "kwin-test-keyboard" );
+            virtual_keyboard = new Keyboard( this, k );
+            updateCapabilities();
+            }
+        }
+    log( "STARTED %s", socket );
+    return true;
+    }
+
+void Server::dispatch()
+    {
+    wl_event_loop_dispatch( wl_display_get_event_loop( display ), 0 );
+    }
+
+void Server::aboutToBlock()
+    {
+    wl_event_loop_dispatch_idle( wl_display_get_event_loop( display ));
+    wl_display_flush_clients( display );
+    }
+
+void Server::newOutput( void* data )
+    {
+    outputAdded( static_cast< wlr_output* >( data ));
+    }
+
+void Server::outputAdded( wlr_output* o )
+    {
+    wlr_output_init_render( o, allocator, renderer );
+    wlr_output_state state;
+    wlr_output_state_init( &state );
+    wlr_output_state_set_enabled( &state, true );
+    wlr_output_mode* mode = wlr_output_preferred_mode( o );
+    if( mode != NULL )
+        wlr_output_state_set_mode( &state, mode );
+    wlr_output_commit_state( o, &state );
+    wlr_output_state_finish( &state );
+
+    Output* out = new Output( this, o );
+    outputs.append( out );
+    wlr_output_layout_output* lo = wlr_output_layout_add_auto( output_layout, o );
+    out->scene_output = wlr_scene_output_create( scene, o );
+    wlr_scene_output_layout_add_output( scene_layout, lo, out->scene_output );
+    out->updateBackground();
+    log( "OUTPUT %s %dx%d", o->name, o->width, o->height );
+    }
+
+void Server::outputDestroyed( Output* o )
+    {
+    outputs.remove( o ); // deletes it
+    }
+
+void Server::newInput( void* data )
+    {
+    wlr_input_device* dev = static_cast< wlr_input_device* >( data );
+    switch( dev->type )
+        {
+        case WLR_INPUT_DEVICE_KEYBOARD:
+            keyboards.append( new Keyboard( this, wlr_keyboard_from_input_device( dev )));
+            break;
+        case WLR_INPUT_DEVICE_POINTER:
+            wlr_cursor_attach_input_device( cursor, dev );
+            break;
+        default:
+            break;
+        }
+    updateCapabilities();
+    }
+
+void Server::newVirtualKeyboard( void* data )
+    {
+    wlr_virtual_keyboard_v1* vk = static_cast< wlr_virtual_keyboard_v1* >( data );
+    // the client (wtype) sends its own keymap
+    keyboards.append( new Keyboard( this, &vk->keyboard, false ));
+    updateCapabilities();
+    }
+
+void Server::keyboardDestroyed( Keyboard* k )
+    {
+    keyboards.removeRef( k );
+    delete k;
+    updateCapabilities();
+    }
+
+void Server::updateCapabilities()
+    {
+    uint32_t caps = WL_SEAT_CAPABILITY_POINTER;
+    if( !keyboards.isEmpty() || virtual_keyboard != NULL )
+        caps |= WL_SEAT_CAPABILITY_KEYBOARD;
+    wlr_seat_set_capabilities( seat, caps );
+    }
+
+void Server::newToplevel( void* data )
+    {
+    View* v = new View( this, static_cast< wlr_xdg_toplevel* >( data ));
+    v->id = next_id++;
+    }
+
+void Server::newPopup( void* data )
+    {
+    new Popup( this, static_cast< wlr_xdg_popup* >( data ));
+    }
+
+void Server::popupDestroyed( Popup* p )
+    {
+    delete p;
+    }
+
+wlr_box Server::outputArea( View* v ) const
+    {
+    wlr_box area;
+    memset( &area, 0, sizeof( area ));
+    wlr_output* o = NULL;
+    if( v != NULL && v->mapped )
+        {
+        wlr_box g = v->geometry();
+        o = wlr_output_layout_output_at( output_layout, g.x + g.width / 2.0, g.y + g.height / 2.0 );
+        }
+    if( o == NULL )
+        o = wlr_output_layout_output_at( output_layout, cursor->x, cursor->y );
+    if( o == NULL && !outputs.isEmpty())
+        o = outputs.getFirst()->output;
+    if( o != NULL )
+        wlr_output_layout_get_box( output_layout, o, &area );
+    return area;
+    }
+
+// F0: centred on the output under the pointer, cascaded when that place
+// is taken (KWin's placement comes with stage F2)
+void Server::place( View* v )
+    {
+    wlr_box area = outputArea( NULL );
+    const wlr_box& g = v->toplevel->base->geometry;
+    int px = area.x + ( area.width - g.width ) / 2;
+    int py = area.y + ( area.height - g.height ) / 2;
+    for( int i = 0; i < 20; ++i )
+        {
+        bool taken = false;
+        for( QPtrListIterator< View > it( views ); it.current(); ++it )
+            {
+            if( it.current() == v || !it.current()->mapped )
+                continue;
+            wlr_box o = it.current()->geometry();
+            if( o.x == px && o.y == py )
+                taken = true;
+            }
+        if( !taken )
+            break;
+        px += 24;
+        py += 24;
+        }
+    if( px < area.x )
+        px = area.x;
+    if( py < area.y )
+        py = area.y;
+    v->setPosition( px - g.x, py - g.y );
+    }
+
+void Server::viewMapped( View* v )
+    {
+    views.removeRef( v );
+    views.prepend( v );
+    if( v->x == 0 && v->y == 0 )
+        place( v );
+    wlr_scene_node_set_enabled( &v->tree->node, true );
+    wlr_box g = v->geometry();
+    log( "MAP %d %d,%d %dx%d app_id=%s title=%s", v->id, g.x, g.y, g.width, g.height,
+        v->appId().utf8().data(), v->title().utf8().data());
+    focusView( v );
+    }
+
+void Server::viewUnmapped( View* v )
+    {
+    log( "UNMAP %d", v->id );
+    if( grab_view == v )
+        {
+        grab_mode = GrabNone;
+        grab_view = NULL;
+        }
+    wlr_scene_node_set_enabled( &v->tree->node, false );
+    views.removeRef( v );
+    // the topmost visible window gets the focus (F2: KWin's activation rules)
+    wlr_surface* focused = seat->keyboard_state.focused_surface;
+    if( focused == NULL || focused == v->toplevel->base->surface )
+        {
+        View* next = NULL;
+        for( QPtrListIterator< View > it( views ); it.current(); ++it )
+            if( it.current()->mapped && !it.current()->minimized )
+                {
+                next = it.current();
+                break;
+                }
+        focusView( next );
+        }
+    }
+
+void Server::viewDestroyed( View* v )
+    {
+    views.removeRef( v );
+    if( grab_view == v )
+        {
+        grab_mode = GrabNone;
+        grab_view = NULL;
+        }
+    delete v;
+    }
+
+void Server::focusView( View* v )
+    {
+    if( v == NULL )
+        {
+        wlr_seat_keyboard_notify_clear_focus( seat );
+        return;
+        }
+    wlr_surface* surface = v->toplevel->base->surface;
+    wlr_surface* prev = seat->keyboard_state.focused_surface;
+    if( prev != surface )
+        {
+        if( prev != NULL )
+            {
+            wlr_xdg_toplevel* prev_toplevel = wlr_xdg_toplevel_try_from_wlr_surface( prev );
+            if( prev_toplevel != NULL )
+                wlr_xdg_toplevel_set_activated( prev_toplevel, false );
+            }
+        wlr_xdg_toplevel_set_activated( v->toplevel, true );
+        wlr_keyboard* kb = wlr_seat_get_keyboard( seat );
+        if( kb != NULL )
+            wlr_seat_keyboard_notify_enter( seat, surface, kb->keycodes, kb->num_keycodes, &kb->modifiers );
+        else
+            wlr_seat_keyboard_notify_enter( seat, surface, NULL, 0, NULL );
+        log( "FOCUS %d", v->id );
+        }
+    // raise
+    views.removeRef( v );
+    views.prepend( v );
+    wlr_scene_node_raise_to_top( &v->tree->node );
+    }
+
+void Server::cycleFocus()
+    {
+    // Alt+Tab, F0: the window at the bottom of the stack comes to the top
+    // (minimized ones too); KWin's TabBox with stage F2
+    View* last = NULL;
+    for( QPtrListIterator< View > it( views ); it.current(); ++it )
+        if( it.current()->mapped )
+            last = it.current();
+    if( last == NULL || last == views.getFirst())
+        return;
+    if( last->minimized )
+        {
+        last->minimized = false;
+        wlr_scene_node_set_enabled( &last->tree->node, true );
+        }
+    focusView( last );
+    }
+
+bool Server::handleShortcut( uint32_t modifiers, xkb_keysym_t sym )
+    {
+    const uint32_t alt = WLR_MODIFIER_ALT, ctrl = WLR_MODIFIER_CTRL;
+    if(( modifiers & ( ctrl | alt )) == ( ctrl | alt ) && sym == XKB_KEY_BackSpace )
+        {
+        log( "QUIT Ctrl+Alt+Backspace" );
+        qApp->quit();
+        return true;
+        }
+    if( sym >= XKB_KEY_XF86Switch_VT_1 && sym <= XKB_KEY_XF86Switch_VT_12 )
+        {
+        if( session != NULL )
+            wlr_session_change_vt( session, sym - XKB_KEY_XF86Switch_VT_1 + 1 );
+        return true;
+        }
+    if(( modifiers & ( ctrl | alt | WLR_MODIFIER_LOGO )) != alt )
+        return false;
+    if( sym == XKB_KEY_Tab || sym == XKB_KEY_ISO_Left_Tab )
+        {
+        cycleFocus();
+        return true;
+        }
+    if( sym == XKB_KEY_F4 )
+        {
+        View* top = views.isEmpty() ? NULL : views.getFirst();
+        if( top != NULL && top->mapped )
+            wlr_xdg_toplevel_send_close( top->toplevel );
+        return true;
+        }
+    return false;
+    }
+
+View* Server::viewAt( double lx, double ly, wlr_surface** surface, double* sx, double* sy )
+    {
+    wlr_scene_node* node = wlr_scene_node_at( &scene->tree.node, lx, ly, sx, sy );
+    if( node == NULL || node->type != WLR_SCENE_NODE_BUFFER )
+        return NULL;
+    wlr_scene_buffer* buffer = wlr_scene_buffer_from_node( node );
+    wlr_scene_surface* scene_surface = wlr_scene_surface_try_from_buffer( buffer );
+    if( scene_surface == NULL )
+        return NULL;
+    *surface = scene_surface->surface;
+    // the view is the data of the tree at the top of this surface's trees
+    wlr_scene_tree* tree = node->parent;
+    while( tree != NULL && tree->node.data == NULL )
+        tree = tree->node.parent;
+    return tree != NULL ? static_cast< View* >( tree->node.data ) : NULL;
+    }
+
+void Server::beginInteractive( View* v, bool move, uint32_t edges )
+    {
+    if( !v->mapped || v->toplevel->current.maximized || v->toplevel->current.fullscreen )
+        return;
+    focusView( v );
+    grab_view = v;
+    grab_mode = move ? GrabMove : GrabResize;
+    grab_geometry = v->geometry();
+    grab_x = cursor->x;
+    grab_y = cursor->y;
+    grab_edges = edges;
+    if( !move )
+        wlr_xdg_toplevel_set_resizing( v->toplevel, true );
+    }
+
+void Server::processMotion( uint32_t time )
+    {
+    if( grab_mode == GrabMove && grab_view != NULL )
+        {
+        const wlr_box& g = grab_view->toplevel->base->geometry;
+        grab_view->setPosition( grab_geometry.x + int( cursor->x - grab_x ) - g.x,
+                                grab_geometry.y + int( cursor->y - grab_y ) - g.y );
+        return;
+        }
+    if( grab_mode == GrabResize && grab_view != NULL )
+        {
+        int dx = int( cursor->x - grab_x ), dy = int( cursor->y - grab_y );
+        int left = grab_geometry.x, top = grab_geometry.y;
+        int right = grab_geometry.x + grab_geometry.width, bottom = grab_geometry.y + grab_geometry.height;
+        if( grab_edges & WLR_EDGE_LEFT )
+            left = QMIN( left + dx, right - 1 );
+        if( grab_edges & WLR_EDGE_RIGHT )
+            right = QMAX( right + dx, left + 1 );
+        if( grab_edges & WLR_EDGE_TOP )
+            top = QMIN( top + dy, bottom - 1 );
+        if( grab_edges & WLR_EDGE_BOTTOM )
+            bottom = QMAX( bottom + dy, top + 1 );
+        // the opposite edge stays: View::commit() places the window once
+        // the client has its new size
+        grab_view->pending_edges = grab_edges & ( WLR_EDGE_LEFT | WLR_EDGE_TOP );
+        grab_view->pending_move_x = right;
+        grab_view->pending_move_y = bottom;
+        wlr_xdg_toplevel_set_size( grab_view->toplevel, right - left, bottom - top );
+        return;
+        }
+    double sx = 0, sy = 0;
+    wlr_surface* surface = NULL;
+    View* v = viewAt( cursor->x, cursor->y, &surface, &sx, &sy );
+    if( v == NULL )
+        wlr_cursor_set_xcursor( cursor, cursor_mgr, "default" );
+    if( surface != NULL )
+        {
+        wlr_seat_pointer_notify_enter( seat, surface, sx, sy );
+        wlr_seat_pointer_notify_motion( seat, time, sx, sy );
+        }
+    else
+        wlr_seat_pointer_clear_focus( seat );
+    }
+
+void Server::cursorMotion( void* data )
+    {
+    const wlr_pointer_motion_event* event = static_cast< const wlr_pointer_motion_event* >( data );
+    wlr_cursor_move( cursor, &event->pointer->base, event->delta_x, event->delta_y );
+    processMotion( event->time_msec );
+    }
+
+void Server::cursorMotionAbsolute( void* data )
+    {
+    const wlr_pointer_motion_absolute_event* event = static_cast< const wlr_pointer_motion_absolute_event* >( data );
+    wlr_cursor_warp_absolute( cursor, &event->pointer->base, event->x, event->y );
+    processMotion( event->time_msec );
+    }
+
+void Server::pointerButton( uint32_t time, uint32_t button, bool pressed )
+    {
+    if( !pressed )
+        {
+        if( grab_mode != GrabNone )
+            {
+            if( grab_view != NULL )
+                {
+                if( grab_mode == GrabResize )
+                    wlr_xdg_toplevel_set_resizing( grab_view->toplevel, false );
+                grab_view->pending_edges = 0;
+                wlr_box g = grab_view->geometry();
+                log( "GEOM %d %d,%d %dx%d", grab_view->id, g.x, g.y, g.width, g.height );
+                }
+            grab_mode = GrabNone;
+            grab_view = NULL;
+            // the client never saw the press (Alt+drag) or gave the grab to us
+            wlr_seat_pointer_notify_button( seat, time, button, WL_POINTER_BUTTON_STATE_RELEASED );
+            processMotion( time );
+            return;
+            }
+        wlr_seat_pointer_notify_button( seat, time, button, WL_POINTER_BUTTON_STATE_RELEASED );
+        return;
+        }
+    double sx = 0, sy = 0;
+    wlr_surface* surface = NULL;
+    View* v = viewAt( cursor->x, cursor->y, &surface, &sx, &sy );
+    if( v != NULL )
+        {
+        focusView( v );
+        // KWin's defaults: Alt + left button moves, Alt + right button resizes
+        wlr_keyboard* kb = wlr_seat_get_keyboard( seat );
+        bool alt = kb != NULL && ( wlr_keyboard_get_modifiers( kb ) & WLR_MODIFIER_ALT );
+        if( alt && ( button == BTN_LEFT || button == BTN_RIGHT ))
+            {
+            uint32_t edges = 0;
+            if( button == BTN_RIGHT )
+                {
+                // the edges nearest to the pointer, as KWin does
+                wlr_box g = v->geometry();
+                edges |= cursor->x < g.x + g.width / 2 ? WLR_EDGE_LEFT : WLR_EDGE_RIGHT;
+                edges |= cursor->y < g.y + g.height / 2 ? WLR_EDGE_TOP : WLR_EDGE_BOTTOM;
+                }
+            beginInteractive( v, button == BTN_LEFT, edges );
+            return;
+            }
+        }
+    wlr_seat_pointer_notify_button( seat, time, button, WL_POINTER_BUTTON_STATE_PRESSED );
+    }
+
+void Server::cursorButton( void* data )
+    {
+    const wlr_pointer_button_event* event = static_cast< const wlr_pointer_button_event* >( data );
+    pointerButton( event->time_msec, event->button, event->state == WL_POINTER_BUTTON_STATE_PRESSED );
+    }
+
+void Server::cursorAxis( void* data )
+    {
+    const wlr_pointer_axis_event* event = static_cast< const wlr_pointer_axis_event* >( data );
+    wlr_seat_pointer_notify_axis( seat, event->time_msec, event->orientation, event->delta,
+        event->delta_discrete, event->source, event->relative_direction );
+    }
+
+void Server::cursorFrame( void* )
+    {
+    wlr_seat_pointer_notify_frame( seat );
+    }
+
+void Server::requestCursor( void* data )
+    {
+    const wlr_seat_pointer_request_set_cursor_event* event =
+        static_cast< const wlr_seat_pointer_request_set_cursor_event* >( data );
+    if( seat->pointer_state.focused_client == event->seat_client )
+        wlr_cursor_set_surface( cursor, event->surface, event->hotspot_x, event->hotspot_y );
+    }
+
+void Server::requestSelection( void* data )
+    {
+    const wlr_seat_request_set_selection_event* event = static_cast< const wlr_seat_request_set_selection_event* >( data );
+    wlr_seat_set_selection( seat, event->source, event->serial );
+    }
+
+void Server::requestPrimarySelection( void* data )
+    {
+    const wlr_seat_request_set_primary_selection_event* event =
+        static_cast< const wlr_seat_request_set_primary_selection_event* >( data );
+    wlr_seat_set_primary_selection( seat, event->source, event->serial );
+    }
+
+void Server::maximize( View* v, bool on )
+    {
+    if( on == v->toplevel->current.maximized && on == v->toplevel->scheduled.maximized )
+        {
+        wlr_xdg_surface_schedule_configure( v->toplevel->base );
+        return;
+        }
+    if( on )
+        {
+        if( !v->has_restore )
+            {
+            v->restore = v->geometry();
+            v->has_restore = true;
+            }
+        wlr_box area = outputArea( v );
+        wlr_xdg_toplevel_set_maximized( v->toplevel, true );
+        v->setGeometry( area );
+        }
+    else
+        {
+        wlr_xdg_toplevel_set_maximized( v->toplevel, false );
+        if( v->has_restore )
+            {
+            v->setGeometry( v->restore );
+            v->has_restore = false;
+            }
+        else
+            wlr_xdg_toplevel_set_size( v->toplevel, 0, 0 );
+        }
+    log( "MAXIMIZE %d %d", v->id, on ? 1 : 0 );
+    }
+
+void Server::fullscreen( View* v, bool on )
+    {
+    if( on )
+        {
+        if( !v->has_restore )
+            {
+            v->restore = v->geometry();
+            v->has_restore = true;
+            }
+        wlr_box area = outputArea( v );
+        wlr_xdg_toplevel_set_fullscreen( v->toplevel, true );
+        wlr_xdg_toplevel_set_size( v->toplevel, area.width, area.height );
+        v->setPosition( area.x, area.y );
+        wlr_scene_node_raise_to_top( &v->tree->node );
+        }
+    else
+        {
+        wlr_xdg_toplevel_set_fullscreen( v->toplevel, false );
+        if( v->has_restore )
+            {
+            v->setGeometry( v->restore );
+            v->has_restore = false;
+            }
+        }
+    log( "FULLSCREEN %d %d", v->id, on ? 1 : 0 );
+    }
+
+void Server::minimize( View* v )
+    {
+    if( !v->mapped || v->minimized )
+        return;
+    v->minimized = true;
+    wlr_scene_node_set_enabled( &v->tree->node, false );
+    // to the bottom of the stack: Alt+Tab brings it back
+    views.removeRef( v );
+    views.append( v );
+    log( "MINIMIZE %d", v->id );
+    View* next = NULL;
+    for( QPtrListIterator< View > it( views ); it.current(); ++it )
+        if( it.current()->mapped && !it.current()->minimized )
+            {
+            next = it.current();
+            break;
+            }
+    if( next != NULL )
+        focusView( next );
+    else
+        {
+        wlr_xdg_toplevel_set_activated( v->toplevel, false );
+        wlr_seat_keyboard_notify_clear_focus( seat );
+        }
+    }
+
+// ---------------------------------------------------------------- tests
+
+/*
+ The test driver: with KWIN_WAYLAND_CONTROL=<fifo> the compositor reads
+ commands from that fifo, one per line, and writes what happens to stderr
+ ("KWL: MAP <id> x,y wxh app_id=.. title=..", FOCUS, UNMAP, GEOM, TITLE,
+ MAXIMIZE, FULLSCREEN, MINIMIZE, SHOT, OUTPUT, STARTED):
+   shot FILE.png          the first output with its next frame
+   move X Y               the pointer, in layout coordinates
+   press|release BUTTON   left, right, middle
+   click X Y [BUTTON]     move + press + release
+   wheel X Y STEPS        vertical wheel notches (negative: up)
+   key COMBO              e.g. alt+tab, ctrl+s, Return, ctrl+alt+BackSpace
+   type TEXT              UTF-8 text, through the current keymap
+   keydown|keyup KEY      hold or let go a key (alt, ctrl, shift, super, a keysym)
+   exec COMMAND           run COMMAND through /bin/sh (WAYLAND_DISPLAY set)
+   quit
+ The input goes through the same paths as a real keyboard and pointer
+ (the keyboard is a wlr_keyboard of its own, shortcuts included).
+*/
+void Server::control()
+    {
+    char buf[ 4096 ];
+    for(;;)
+        {
+        ssize_t n = read( control_fd, buf, sizeof( buf ));
+        if( n <= 0 )
+            break;
+        control_buffer += QCString( buf, n + 1 );
+        }
+    int nl;
+    while(( nl = control_buffer.find( '\n' )) >= 0 )
+        {
+        QCString line = control_buffer.left( nl );
+        control_buffer = control_buffer.mid( nl + 1 );
+        if( !line.stripWhiteSpace().isEmpty())
+            runCommand( line );
+        }
+    }
+
+static uint32_t buttonCode( const QCString& name )
+    {
+    if( name == "right" )
+        return BTN_RIGHT;
+    if( name == "middle" )
+        return BTN_MIDDLE;
+    return BTN_LEFT;
+    }
+
+void Server::runCommand( const QCString& line )
+    {
+    QCString cmd = line, args;
+    int sp = line.find( ' ' );
+    if( sp >= 0 )
+        {
+        cmd = line.left( sp );
+        args = line.mid( sp + 1 );
+        }
+    QStringList a = QStringList::split( ' ', QString::fromUtf8( args ));
+    if( cmd == "shot" && !outputs.isEmpty())
+        {
+        Output* o = outputs.getFirst();
+        o->shot = args.stripWhiteSpace();
+        wlr_damage_ring_add_whole( &o->scene_output->damage_ring );
+        wlr_output_schedule_frame( o->output );
+        }
+    else if(( cmd == "move" || cmd == "click" ) && a.count() >= 2 )
+        {
+        wlr_cursor_warp( cursor, NULL, a[ 0 ].toDouble(), a[ 1 ].toDouble());
+        processMotion( now());
+        if( cmd == "click" )
+            {
+            uint32_t b = buttonCode( a.count() > 2 ? QCString( a[ 2 ].latin1()) : QCString( "left" ));
+            pointerButton( now(), b, true );
+            wlr_seat_pointer_notify_frame( seat );
+            pointerButton( now(), b, false );
+            }
+        wlr_seat_pointer_notify_frame( seat );
+        }
+    else if(( cmd == "press" || cmd == "release" ) && a.count() >= 1 )
+        {
+        pointerButton( now(), buttonCode( QCString( a[ 0 ].latin1())), cmd == "press" );
+        wlr_seat_pointer_notify_frame( seat );
+        }
+    else if( cmd == "wheel" && a.count() >= 3 )
+        {
+        wlr_cursor_warp( cursor, NULL, a[ 0 ].toDouble(), a[ 1 ].toDouble());
+        processMotion( now());
+        int steps = a[ 2 ].toInt();
+        for( int i = 0; i < QABS( steps ); ++i )
+            {
+            int dir = steps < 0 ? -1 : 1;
+            wlr_seat_pointer_notify_axis( seat, now(), WL_POINTER_AXIS_VERTICAL_SCROLL, 15.0 * dir,
+                120 * dir, WL_POINTER_AXIS_SOURCE_WHEEL, WL_POINTER_AXIS_RELATIVE_DIRECTION_IDENTICAL );
+            wlr_seat_pointer_notify_frame( seat );
+            }
+        }
+    else if( cmd == "key" && !args.isEmpty())
+        testKey( args.stripWhiteSpace());
+    else if( cmd == "type" )
+        testType( QString::fromUtf8( args ));
+    else if(( cmd == "keydown" || cmd == "keyup" ) && !args.isEmpty())
+        {
+        QCString k = args.stripWhiteSpace().lower();
+        uint32_t kc = 0;
+        bool shift, level3;
+        if( k == "alt" )
+            kc = KEY_LEFTALT;
+        else if( k == "ctrl" )
+            kc = KEY_LEFTCTRL;
+        else if( k == "shift" )
+            kc = KEY_LEFTSHIFT;
+        else if( k == "super" || k == "meta" )
+            kc = KEY_LEFTMETA;
+        else if( !keysymToKey( xkb_keysym_from_name( args.stripWhiteSpace(), XKB_KEYSYM_CASE_INSENSITIVE ),
+                               &kc, &shift, &level3 ))
+            {
+            log( "ERROR no key for %s", args.data());
+            return;
+            }
+        testKeycode( kc, cmd == "keydown" );
+        }
+    else if( cmd == "exec" && !args.isEmpty())
+        {
+        if( fork() == 0 )
+            {
+            setsid();
+            execl( "/bin/sh", "/bin/sh", "-c", args.data(), (char*) NULL );
+            _exit( 127 );
+            }
+        }
+    else if( cmd == "quit" )
+        qApp->quit();
+    else
+        log( "ERROR unknown control command: %s", line.data());
+    }
+
+// a keysym of the current layout: its keycode and the level it needs
+bool Server::keysymToKey( xkb_keysym_t sym, uint32_t* keycode, bool* shift, bool* level3 )
+    {
+    xkb_keymap* keymap = virtual_keyboard->keyboard->keymap;
+    xkb_keycode_t min = xkb_keymap_min_keycode( keymap ), max = xkb_keymap_max_keycode( keymap );
+    for( int level = 0; level < 4; ++level )
+        for( xkb_keycode_t kc = min; kc <= max; ++kc )
+            {
+            const xkb_keysym_t* syms;
+            int n = xkb_keymap_key_get_syms_by_level( keymap, kc, 0, level, &syms );
+            for( int i = 0; i < n; ++i )
+                if( syms[ i ] == sym )
+                    {
+                    *keycode = kc - 8;
+                    *shift = level & 1;
+                    *level3 = level & 2;
+                    return true;
+                    }
+            }
+    return false;
+    }
+
+void Server::testKeycode( uint32_t keycode, bool pressed )
+    {
+    wlr_keyboard_key_event event;
+    event.time_msec = now();
+    event.keycode = keycode;
+    event.update_state = true;
+    event.state = pressed ? WL_KEYBOARD_KEY_STATE_PRESSED : WL_KEYBOARD_KEY_STATE_RELEASED;
+    wlr_keyboard_notify_key( virtual_keyboard->keyboard, &event );
+    }
+
+void Server::testKey( const QCString& combo )
+    {
+    QStringList parts = QStringList::split( '+', QString::fromLatin1( combo ));
+    QValueList< uint32_t > held;
+    for( unsigned int i = 0; i < parts.count(); ++i )
+        {
+        QString p = parts[ i ];
+        uint32_t kc = 0;
+        bool shift = false, level3 = false;
+        if( p.lower() == "ctrl" )
+            kc = KEY_LEFTCTRL;
+        else if( p.lower() == "alt" )
+            kc = KEY_LEFTALT;
+        else if( p.lower() == "shift" )
+            kc = KEY_LEFTSHIFT;
+        else if( p.lower() == "super" || p.lower() == "meta" )
+            kc = KEY_LEFTMETA;
+        else
+            {
+            xkb_keysym_t sym = xkb_keysym_from_name( p.latin1(), XKB_KEYSYM_NO_FLAGS );
+            if( sym == XKB_KEY_NoSymbol )
+                sym = xkb_keysym_from_name( p.latin1(), XKB_KEYSYM_CASE_INSENSITIVE );
+            if( sym == XKB_KEY_NoSymbol || !keysymToKey( sym, &kc, &shift, &level3 ))
+                {
+                log( "ERROR no key for %s", p.latin1());
+                break;
+                }
+            if( shift )
+                {
+                testKeycode( KEY_LEFTSHIFT, true );
+                held.prepend( KEY_LEFTSHIFT );
+                }
+            if( level3 )
+                {
+                testKeycode( KEY_RIGHTALT, true );
+                held.prepend( KEY_RIGHTALT );
+                }
+            testKeycode( kc, true );
+            testKeycode( kc, false );
+            continue;
+            }
+        testKeycode( kc, true );
+        held.prepend( kc );
+        }
+    for( QValueList< uint32_t >::ConstIterator it = held.begin(); it != held.end(); ++it )
+        testKeycode( *it, false );
+    }
+
+void Server::testType( const QString& text )
+    {
+    for( unsigned int i = 0; i < text.length(); ++i )
+        {
+        xkb_keysym_t sym = xkb_utf32_to_keysym( text[ i ].unicode());
+        uint32_t kc;
+        bool shift, level3;
+        if( !keysymToKey( sym, &kc, &shift, &level3 ))
+            {
+            log( "ERROR no key for U+%04X in this layout", text[ i ].unicode());
+            continue;
+            }
+        if( shift )
+            testKeycode( KEY_LEFTSHIFT, true );
+        if( level3 )
+            testKeycode( KEY_RIGHTALT, true );
+        testKeycode( kc, true );
+        testKeycode( kc, false );
+        if( level3 )
+            testKeycode( KEY_RIGHTALT, false );
+        if( shift )
+            testKeycode( KEY_LEFTSHIFT, false );
+        }
+    }
+
+// renders the frame and keeps a copy of it (the test driver's "shot")
+void Server::takeShot( Output* o )
+    {
+    QCString file = o->shot;
+    o->shot = QCString();
+    wlr_output_state state;
+    wlr_output_state_init( &state );
+    if( !wlr_scene_output_build_state( o->scene_output, &state, NULL ) || state.buffer == NULL )
+        {
+        log( "ERROR shot %s: no frame", file.data());
+        wlr_output_state_finish( &state );
+        return;
+        }
+    wlr_texture* texture = wlr_texture_from_buffer( renderer, state.buffer );
+    bool ok = false;
+    if( texture != NULL )
+        {
+        QImage img( texture->width, texture->height, 32 );
+        wlr_texture_read_pixels_options opts = {};
+        opts.data = img.bits();
+        opts.format = DRM_FORMAT_XRGB8888;
+        opts.stride = img.bytesPerLine();
+        ok = wlr_texture_read_pixels( texture, &opts ) && img.save( QString::fromLocal8Bit( file ), "PNG" );
+        wlr_texture_destroy( texture );
+        }
+    wlr_output_commit_state( o->output, &state );
+    wlr_output_state_finish( &state );
+    log( ok ? "SHOT %s" : "ERROR shot %s: cannot read or save the frame", file.data());
+    }
+
+} // namespace
+
+#include "server.moc"

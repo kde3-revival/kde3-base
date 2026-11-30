@@ -1,0 +1,268 @@
+/*****************************************************************
+ KWin - the KDE window manager
+ This file is part of the KDE project.
+
+Copyright (C) 2026 The KDE3 revival project
+
+You can Freely distribute this program under the GNU General Public
+License. See the file "COPYING" for the exact licensing terms.
+******************************************************************/
+
+#ifndef KWIN_WAYLAND_SERVER_H
+#define KWIN_WAYLAND_SERVER_H
+
+/*
+ kwin_wayland, stage F0 (docs/kwin3-wayland-design.md in kde3-packaging):
+ the skeleton of KWin as a Wayland compositor on wlroots.
+
+ One process, one thread, Qt 3's event loop on top: the fd of the
+ wl_event_loop is a QSocketNotifier, the clients are flushed when Qt is
+ about to block (QEventLoop::aboutToBlock).  wlroots' own timers and idle
+ sources go through the same fd.
+
+ What F0 does: outputs (DRM/KMS, nested in a Wayland or X11 session, or
+ headless, as WLR_BACKENDS chooses), xdg-shell toplevels and popups in a
+ wlr_scene, a stacking order with click to focus and raise, the keyboard
+ (xkb, $XKB_DEFAULT_*), cursors (the client's or the xcursor theme),
+ interactive move and resize (the client's request, or Alt + left /
+ right button anywhere in the window as KWin's defaults), maximize,
+ fullscreen and minimize requests, Alt+Tab, Alt+F4, the clipboard and the
+ primary selection.  No decorations yet: the clients draw their own frame
+ (stage F1 brings KWin's decorations).  None of KWin's window management
+ (placement, rules, activation, desktops) yet: stage F2.
+
+ Testing without real input (KWIN_WAYLAND_CONTROL=<fifo>): see control().
+*/
+
+#include <qobject.h>
+#include <qptrlist.h>
+#include <qstring.h>
+#include <qcstring.h>
+
+#include "wlr.h"
+
+class QSocketNotifier;
+
+namespace KWinWayland
+{
+
+class Server;
+
+// a wl_listener calling a member function of its owner
+template< class T >
+class Listener
+    {
+    public:
+        typedef void (T::*Handler)( void* data );
+        Listener() : owner( 0 ), handler( 0 ) { wl_list_init( &l.link ); l.notify = 0; }
+        ~Listener() { disconnect(); }
+        void connect( wl_signal* signal, T* o, Handler h )
+            {
+            disconnect();
+            owner = o;
+            handler = h;
+            l.notify = notify;
+            wl_signal_add( signal, &l );
+            }
+        void disconnect()
+            {
+            if( l.notify != 0 )
+                wl_list_remove( &l.link );
+            wl_list_init( &l.link );
+            l.notify = 0;
+            }
+    private:
+        static void notify( wl_listener* listener, void* data )
+            {
+            Listener* self = reinterpret_cast< Listener* >( listener ); // l is the first member
+            ( self->owner->*self->handler )( data );
+            }
+        wl_listener l; // first
+        T* owner;
+        Handler handler;
+    };
+
+class Output
+    {
+    public:
+        Output( Server* s, wlr_output* o );
+        ~Output();
+        void frame( void* );
+        void requestState( void* );
+        void destroy( void* );
+        Server* server;
+        wlr_output* output;
+        wlr_scene_output* scene_output;
+        wlr_scene_rect* background; // until kdesktop draws the desktop (stage E)
+        void updateBackground();
+        QCString shot; // a screenshot is wanted with the next frame
+    private:
+        Listener< Output > frame_l, request_state_l, destroy_l;
+    };
+
+class View
+    {
+    public:
+        View( Server* s, wlr_xdg_toplevel* t );
+        ~View();
+        void map( void* );
+        void unmap( void* );
+        void commit( void* );
+        void destroy( void* );
+        void requestMove( void* );
+        void requestResize( void* );
+        void requestMaximize( void* );
+        void requestFullscreen( void* );
+        void requestMinimize( void* );
+        void setTitle( void* );
+        QString title() const;
+        QString appId() const;
+        // the window geometry (without the client's shadows) in layout coordinates
+        wlr_box geometry() const;
+        void setPosition( int x, int y );
+        void setGeometry( const wlr_box& b ); // position now, size with the client's next commit
+        int id;
+        Server* server;
+        wlr_xdg_toplevel* toplevel;
+        wlr_scene_tree* tree;
+        int x, y; // of the surface's origin
+        bool mapped;
+        bool minimized;
+        wlr_box restore; // the geometry before maximize/fullscreen
+        bool has_restore;
+        int pending_move_x, pending_move_y; // a position to apply when the size arrives (resize from left/top)
+        uint32_t pending_edges;
+    private:
+        Listener< View > map_l, unmap_l, commit_l, destroy_l, move_l, resize_l,
+            maximize_l, fullscreen_l, minimize_l, title_l;
+    };
+
+class Popup
+    {
+    public:
+        Popup( Server* s, wlr_xdg_popup* p );
+        void commit( void* );
+        void destroy( void* );
+        Server* server;
+        wlr_xdg_popup* popup;
+    private:
+        Listener< Popup > commit_l, destroy_l;
+    };
+
+class Keyboard
+    {
+    public:
+        Keyboard( Server* s, wlr_keyboard* k, bool configure = true );
+        ~Keyboard();
+        void modifiers( void* );
+        void key( void* );
+        void destroy( void* );
+        Server* server;
+        wlr_keyboard* keyboard;
+    private:
+        Listener< Keyboard > modifiers_l, key_l, destroy_l;
+    };
+
+class Server : public QObject
+    {
+    Q_OBJECT
+    public:
+        Server();
+        ~Server();
+        // creates the display, the backend and the globals, starts the
+        // backend and exports WAYLAND_DISPLAY; false on failure
+        bool start();
+        const char* socketName() const { return socket; }
+
+        // called by the objects above
+        void outputAdded( wlr_output* o );
+        void viewMapped( View* v );
+        void viewUnmapped( View* v );
+        void viewDestroyed( View* v );
+        void popupDestroyed( Popup* p );
+        void keyboardDestroyed( Keyboard* k );
+        void outputDestroyed( Output* o );
+        // false: not a compositor shortcut, the client gets the key
+        bool handleShortcut( uint32_t modifiers, xkb_keysym_t sym );
+        void focusView( View* v );
+        void beginInteractive( View* v, bool move, uint32_t edges );
+        void maximize( View* v, bool on );
+        void fullscreen( View* v, bool on );
+        void minimize( View* v );
+        void takeShot( Output* o );
+        // the usable area of the output the view is mostly on
+        wlr_box outputArea( View* v ) const;
+        void log( const char* fmt, ... ) __attribute__(( format( printf, 2, 3 )));
+
+        wl_display* display;
+        wlr_backend* backend;
+        wlr_session* session;
+        wlr_renderer* renderer;
+        wlr_allocator* allocator;
+        wlr_scene* scene;
+        wlr_scene_tree* background_tree; // the layers, bottom first
+        wlr_scene_tree* windows_tree;
+        wlr_scene_output_layout* scene_layout;
+        wlr_output_layout* output_layout;
+        wlr_xdg_shell* xdg_shell;
+        wlr_cursor* cursor;
+        wlr_xcursor_manager* cursor_mgr;
+        wlr_seat* seat;
+        QPtrList< View > views; // stacking order, top first
+        QPtrList< Output > outputs;
+        QPtrList< Keyboard > keyboards;
+        Keyboard* virtual_keyboard; // the test driver's
+    private slots:
+        void dispatch();
+        void aboutToBlock();
+        void control();
+    private:
+        void newOutput( void* );
+        void newInput( void* );
+        void newVirtualKeyboard( void* );
+        void newToplevel( void* );
+        void newPopup( void* );
+        void cursorMotion( void* );
+        void cursorMotionAbsolute( void* );
+        void cursorButton( void* );
+        void cursorAxis( void* );
+        void cursorFrame( void* );
+        void requestCursor( void* );
+        void requestSelection( void* );
+        void requestPrimarySelection( void* );
+        void processMotion( uint32_t time );
+        void pointerButton( uint32_t time, uint32_t button, bool pressed );
+        View* viewAt( double lx, double ly, wlr_surface** surface, double* sx, double* sy );
+        void updateCapabilities();
+        void cycleFocus();
+        void place( View* v );
+        // the test driver (KWIN_WAYLAND_CONTROL)
+        void runCommand( const QCString& line );
+        void testKey( const QCString& combo );
+        void testType( const QString& text );
+        bool keysymToKey( xkb_keysym_t sym, uint32_t* keycode, bool* shift, bool* level3 );
+        void testKeycode( uint32_t keycode, bool pressed );
+        uint32_t now() const;
+
+        const char* socket;
+        QSocketNotifier* notifier;
+        QSocketNotifier* control_notifier;
+        int control_fd;
+        QCString control_buffer;
+        int next_id;
+        // the interactive move/resize
+        enum { GrabNone, GrabMove, GrabResize } grab_mode;
+        View* grab_view;
+        double grab_x, grab_y;
+        wlr_box grab_geometry;
+        uint32_t grab_edges;
+        Listener< Server > new_output_l, new_input_l, new_virtual_keyboard_l,
+            new_toplevel_l, new_popup_l, cursor_motion_l, cursor_motion_absolute_l,
+            cursor_button_l, cursor_axis_l, cursor_frame_l, request_cursor_l,
+            request_selection_l, request_primary_selection_l;
+        wlr_virtual_keyboard_manager_v1* virtual_keyboard_mgr;
+    };
+
+} // namespace
+
+#endif
