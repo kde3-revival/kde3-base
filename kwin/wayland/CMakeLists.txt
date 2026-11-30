@@ -18,12 +18,19 @@ foreach(_xml ${_kwl_protocols})
     DEPENDS "${_xml}" VERBATIM)
   list(APPEND _kwl_protocol_headers "${_header}")
 endforeach()
-# the interface of our own protocol (wlroots has the others)
-set(_kwl_kde3_shell_c "${CMAKE_CURRENT_BINARY_DIR}/kde3-shell-v1-protocol.c")
-add_custom_command(OUTPUT "${_kwl_kde3_shell_c}"
-  COMMAND ${WAYLAND_SCANNER} private-code "${CMAKE_CURRENT_SOURCE_DIR}/protocols/kde3-shell-v1.xml"
-    "${_kwl_kde3_shell_c}"
-  DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/protocols/kde3-shell-v1.xml" VERBATIM)
+# the interfaces of our own protocol, and of xdg-shell that it refers to
+# (wlroots keeps its copy of xdg_toplevel_interface to itself; libwayland
+# compares interfaces by name)
+set(_kwl_kde3_shell_c "")
+foreach(_xml "${CMAKE_CURRENT_SOURCE_DIR}/protocols/kde3-shell-v1.xml"
+             "${WAYLAND_PROTOCOLS_DIR}/stable/xdg-shell/xdg-shell.xml")
+  get_filename_component(_name "${_xml}" NAME_WE)
+  set(_code "${CMAKE_CURRENT_BINARY_DIR}/${_name}-protocol.c")
+  add_custom_command(OUTPUT "${_code}"
+    COMMAND ${WAYLAND_SCANNER} private-code "${_xml}" "${_code}"
+    DEPENDS "${_xml}" VERBATIM)
+  list(APPEND _kwl_kde3_shell_c "${_code}")
+endforeach()
 
 kde3_add_executable(kwin_wayland
   SOURCES

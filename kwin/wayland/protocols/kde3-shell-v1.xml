@@ -23,21 +23,119 @@
     DEALINGS IN THE SOFTWARE.
   </copyright>
 
-  <interface name="kde3_shell_v1" version="1">
+  <interface name="kde3_shell_v1" version="2">
     <description summary="KDE 3's additions to xdg-shell (kwin_wayland)">
       The private protocol of kwin_wayland, KWin 3 as a Wayland compositor,
       and Qt 3 (kde3-packaging docs/kwin3-wayland-design.md, section 6.1):
-      what KDE 3 applications had on X11 through NETWM and that xdg-shell
-      does not offer.
+      what KDE 3 applications had on X11 through ICCCM and NETWM and that
+      xdg-shell does not offer.
 
-      Version 1 only says by its presence that the compositor draws KWin's
+      The presence of the global says that the compositor draws KWin's
       decorations around every toplevel (xdg-decoration answers server
-      side): Qt 3 then draws no frame of its own.  Later versions add the
-      positions applications ask for, window types and states.
+      side): Qt 3 then draws no frame of its own.
+
+      Coordinates are the compositor's layout coordinates (the global
+      coordinates of X11).  A window's "frame" is its decoration's outer
+      rectangle, its "geometry" the xdg_surface window geometry inside.
     </description>
 
     <request name="destroy" type="destructor">
       <description summary="destroy the kde3_shell_v1 object"/>
     </request>
+
+    <request name="get_toplevel" since="2">
+      <description summary="the KDE 3 side of an xdg_toplevel">
+        Create the kde3_toplevel_v1 object of an xdg_toplevel, before its
+        first commit, so that the compositor knows its position, type and
+        states when it maps it.  At most one per xdg_toplevel.
+      </description>
+      <arg name="id" type="new_id" interface="kde3_toplevel_v1"/>
+      <arg name="toplevel" type="object" interface="xdg_toplevel"/>
+    </request>
+  </interface>
+
+  <interface name="kde3_toplevel_v1" version="2">
+    <description summary="position, type and states of a toplevel (X11's)">
+      What X11 applications told the window manager through
+      WM_NORMAL_HINTS (USPosition/PPosition), _NET_WM_WINDOW_TYPE and
+      _NET_WM_STATE, and what the window manager told them back
+      (ConfigureNotify, _NET_FRAME_EXTENTS).  The requests take effect at
+      once (a move needs no new buffer); made before the window is mapped,
+      when it is mapped.
+    </description>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the kde3_toplevel_v1 object"/>
+    </request>
+
+    <request name="set_position">
+      <description summary="where the application wants its frame">
+        The application wants the top left corner of the window's frame at
+        x, y (X11: a move of the top-level window, with USPosition, the
+        gravity NorthWest).  As on X11, the window manager's placement and
+        window rules may decide otherwise; the geometry event says where
+        the window is.
+      </description>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+    </request>
+
+    <enum name="window_type">
+      <entry name="normal" value="0"/>
+      <entry name="dialog" value="1"/>
+      <entry name="utility" value="2"/>
+      <entry name="toolbar" value="3"/>
+      <entry name="menu" value="4"/>
+      <entry name="splash" value="5"/>
+      <entry name="desktop" value="6"/>
+      <entry name="dock" value="7"/>
+      <entry name="notification" value="8"/>
+    </enum>
+
+    <request name="set_window_type">
+      <description summary="the window's type (_NET_WM_WINDOW_TYPE)"/>
+      <arg name="type" type="uint" enum="window_type"/>
+    </request>
+
+    <enum name="state" bitfield="true">
+      <entry name="keep_above" value="1"/>
+      <entry name="keep_below" value="2"/>
+      <entry name="skip_taskbar" value="4"/>
+      <entry name="skip_pager" value="8"/>
+      <entry name="sticky" value="16" summary="on all virtual desktops"/>
+      <entry name="demands_attention" value="32"/>
+      <entry name="modal" value="64"/>
+    </enum>
+
+    <request name="set_states">
+      <description summary="the states the application sets (_NET_WM_STATE)">
+        The whole set of the states the application asks for; the
+        compositor may refuse some (window rules) and change them later
+        (the window menu): the states event says what holds.
+      </description>
+      <arg name="states" type="uint" enum="state"/>
+    </request>
+
+    <event name="geometry">
+      <description summary="where the window is (ConfigureNotify, _NET_FRAME_EXTENTS)">
+        The window's geometry (the xdg_surface window geometry) in layout
+        coordinates, and the size of its frame on each side.  Sent when the
+        window is mapped and whenever it moves, its size changes or its
+        frame changes (a maximized window may have no side borders).
+      </description>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+      <arg name="frame_left" type="int"/>
+      <arg name="frame_top" type="int"/>
+      <arg name="frame_right" type="int"/>
+      <arg name="frame_bottom" type="int"/>
+    </event>
+
+    <event name="states">
+      <description summary="the states that hold now"/>
+      <arg name="states" type="uint" enum="state"/>
+    </event>
   </interface>
 </protocol>

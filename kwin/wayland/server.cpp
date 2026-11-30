@@ -95,7 +95,8 @@ void Output::destroy( void* )
 
 View::View( Server* s, wlr_xdg_toplevel* t )
     : id( 0 ), server( s ), toplevel( t ), frame( 0 ), tree( 0 ), xdg_decoration( 0 ), ssd( false ),
-      decoration( 0 ), maximized( false ), last_w( 0 ), last_h( 0 ), x( 0 ), y( 0 ), mapped( false ),
+      decoration( 0 ), maximized( false ), last_w( 0 ), last_h( 0 ), k3( 0 ), k3_has_position( false ),
+      k3_x( 0 ), k3_y( 0 ), k3_type( 0 ), k3_states( 0 ), x( 0 ), y( 0 ), mapped( false ),
       minimized( false ), has_restore( false ), pending_move_x( 0 ), pending_move_y( 0 ),
       pending_edges( 0 )
     {
@@ -120,6 +121,8 @@ View::View( Server* s, wlr_xdg_toplevel* t )
 
 View::~View()
     {
+    if( k3 != NULL )
+        wl_resource_set_user_data( k3, NULL ); // the client may keep it, inert
     delete decoration;
     wlr_scene_node_destroy( &frame->node );
     }
@@ -149,6 +152,38 @@ void View::setPosition( int nx, int ny )
     wlr_scene_node_set_position( &frame->node, x, y );
     if( decoration != NULL )
         decoration->layout();
+    sendGeometry();
+    }
+
+void View::frameExtents( int& left, int& top, int& right, int& bottom ) const
+    {
+    left = top = right = bottom = 0;
+    if( decoration != NULL )
+        decoration->borders( left, right, top, bottom );
+    }
+
+void View::sendGeometry()
+    {
+    if( k3 == NULL || !mapped )
+        return;
+    wlr_box g = geometry();
+    int l, t, r, b;
+    frameExtents( l, t, r, b );
+    kde3_toplevel_v1_send_geometry( k3, g.x, g.y, g.width, g.height, l, t, r, b );
+    }
+
+void View::requestPosition( int fx, int fy )
+    {
+    k3_has_position = true;
+    k3_x = fx;
+    k3_y = fy;
+    if( !mapped || maximized || toplevel->current.fullscreen || server->isGrabbed( this ))
+        return; // the placement takes it when the window maps
+    int l, t, r, b;
+    frameExtents( l, t, r, b );
+    const wlr_box& g = toplevel->base->geometry;
+    setPosition( fx + l - g.x, fy + t - g.y );
+    server->log( "MOVED %d %d,%d (application)", id, fx, fy );
     }
 
 void View::setGeometry( const wlr_box& b )
@@ -201,6 +236,7 @@ void View::commit( void* )
         last_h = g.height;
         if( decoration != NULL )
             decoration->layout();
+        sendGeometry();
         }
     }
 
@@ -244,7 +280,9 @@ void View::decorationDestroy( void* )
 
 void View::updateDecoration()
     {
-    bool want = mapped && ssd && server->decorations != NULL && !toplevel->scheduled.fullscreen;
+    // a splash screen has no decoration (KWin: NET::Splash)
+    bool want = mapped && ssd && server->decorations != NULL && !toplevel->scheduled.fullscreen
+        && k3_type != KDE3_TOPLEVEL_V1_WINDOW_TYPE_SPLASH;
     if( want && decoration == NULL )
         {
         decoration = new Decoration( this, server->decorations );
@@ -639,7 +677,69 @@ static void kde3ShellDestroy( wl_client*, wl_resource* resource )
     wl_resource_destroy( resource );
     }
 
-static const struct kde3_shell_v1_interface kde3_shell_impl = { kde3ShellDestroy };
+static View* k3View( wl_resource* resource )
+    {
+    return static_cast< View* >( wl_resource_get_user_data( resource ));
+    }
+
+static void k3Destroy( wl_client*, wl_resource* resource )
+    {
+    wl_resource_destroy( resource );
+    }
+
+static void k3SetPosition( wl_client*, wl_resource* resource, int32_t x, int32_t y )
+    {
+    View* v = k3View( resource );
+    if( v != NULL )
+        v->requestPosition( x, y );
+    }
+
+static void k3SetWindowType( wl_client*, wl_resource* resource, uint32_t type )
+    {
+    View* v = k3View( resource );
+    if( v != NULL )
+        v->k3_type = type;
+    }
+
+static void k3SetStates( wl_client*, wl_resource* resource, uint32_t states )
+    {
+    View* v = k3View( resource );
+    if( v != NULL )
+        v->k3_states = states;
+    }
+
+static const struct kde3_toplevel_v1_interface kde3_toplevel_impl =
+    { k3Destroy, k3SetPosition, k3SetWindowType, k3SetStates };
+
+static void k3ResourceDestroyed( wl_resource* resource )
+    {
+    View* v = k3View( resource );
+    if( v != NULL )
+        v->k3 = NULL;
+    }
+
+static void kde3ShellGetToplevel( wl_client* client, wl_resource* resource, uint32_t id,
+    wl_resource* toplevel_resource )
+    {
+    wlr_xdg_toplevel* toplevel = wlr_xdg_toplevel_from_resource( toplevel_resource );
+    wlr_scene_tree* tree = toplevel != NULL ? static_cast< wlr_scene_tree* >( toplevel->base->data ) : NULL;
+    View* v = tree != NULL ? static_cast< View* >( tree->node.data ) : NULL;
+    wl_resource* k3 = wl_resource_create( client, &kde3_toplevel_v1_interface,
+        wl_resource_get_version( resource ), id );
+    if( k3 == NULL )
+        {
+        wl_client_post_no_memory( client );
+        return;
+        }
+    // one per toplevel: a second one stays inert
+    if( v != NULL && v->k3 != NULL )
+        v = NULL;
+    wl_resource_set_implementation( k3, &kde3_toplevel_impl, v, k3ResourceDestroyed );
+    if( v != NULL )
+        v->k3 = k3;
+    }
+
+static const struct kde3_shell_v1_interface kde3_shell_impl = { kde3ShellDestroy, kde3ShellGetToplevel };
 
 static void kde3ShellBind( wl_client* client, void*, uint32_t version, uint32_t id )
     {
@@ -664,7 +764,7 @@ void Server::loadDecorations()
         decorations = NULL;
         return;
         }
-    kde3_shell = wl_global_create( display, &kde3_shell_v1_interface, 1, this, kde3ShellBind );
+    kde3_shell = wl_global_create( display, &kde3_shell_v1_interface, 2, this, kde3ShellBind );
     }
 
 View* Server::activeView() const
@@ -835,38 +935,88 @@ wlr_box Server::outputArea( View* v ) const
     return area;
     }
 
-// F0: centred on the output under the pointer, cascaded when that place
-// is taken (KWin's placement comes with stage F2)
+// KWin's placement, the part that needs no rules yet (stage F2): the
+// position the application asked for (X11: USPosition), kept on the
+// screen; a dialog centred on its main window; a splash centred; the rest
+// centred on the output under the pointer, cascaded when that place is
+// taken (KWin's Smart placement comes with the rest of F2)
 void Server::place( View* v )
     {
     wlr_box area = outputArea( NULL );
     const wlr_box& g = v->toplevel->base->geometry;
-    int bl = 0, br = 0, bt = 0, bb = 0;
-    if( v->decoration != NULL )
-        v->decoration->borders( bl, br, bt, bb );
-    int px = area.x + ( area.width - g.width - bl - br ) / 2 + bl;
-    int py = area.y + ( area.height - g.height - bt - bb ) / 2 + bt;
-    for( int i = 0; i < 20; ++i )
+    int bl, bt, br, bb;
+    v->frameExtents( bl, bt, br, bb );
+    int fw = g.width + bl + br, fh = g.height + bt + bb; // the frame's size
+    int fx, fy; // where the frame goes
+    View* parent = NULL;
+    if( v->toplevel->parent != NULL )
         {
-        bool taken = false;
-        for( QPtrListIterator< View > it( views ); it.current(); ++it )
-            {
-            if( it.current() == v || !it.current()->mapped )
-                continue;
-            wlr_box o = it.current()->geometry();
-            if( o.x == px && o.y == py )
-                taken = true;
-            }
-        if( !taken )
-            break;
-        px += 24;
-        py += 24;
+        wlr_scene_tree* t = static_cast< wlr_scene_tree* >( v->toplevel->parent->base->data );
+        parent = t != NULL ? static_cast< View* >( t->node.data ) : NULL;
+        if( parent != NULL && !parent->mapped )
+            parent = NULL;
         }
-    if( px - bl < area.x )
-        px = area.x + bl;
-    if( py - bt < area.y )
-        py = area.y + bt;
-    v->setPosition( px - g.x, py - g.y );
+    if( v->k3_has_position )
+        {
+        fx = v->k3_x;
+        fy = v->k3_y;
+        area = outputArea( NULL );
+        wlr_output* o = wlr_output_layout_output_at( output_layout, fx + fw / 2.0, fy + fh / 2.0 );
+        if( o != NULL )
+            wlr_output_layout_get_box( output_layout, o, &area );
+        log( "PLACE %d %d,%d (application)", v->id, fx, fy );
+        }
+    else if( parent != NULL && v->k3_type != KDE3_TOPLEVEL_V1_WINDOW_TYPE_SPLASH )
+        {
+        // KWin: a transient window centred on its main window
+        int pl, pt, pr, pb;
+        parent->frameExtents( pl, pt, pr, pb );
+        wlr_box pg = parent->geometry();
+        fx = pg.x - pl + ( pg.width + pl + pr - fw ) / 2;
+        fy = pg.y - pt + ( pg.height + pt + pb - fh ) / 2;
+        log( "PLACE %d %d,%d (on its main window %d)", v->id, fx, fy, parent->id );
+        }
+    else
+        {
+        fx = area.x + ( area.width - fw ) / 2;
+        fy = area.y + ( area.height - fh ) / 2;
+        if( v->k3_type != KDE3_TOPLEVEL_V1_WINDOW_TYPE_SPLASH )
+            for( int i = 0; i < 20; ++i )
+                {
+                bool taken = false;
+                for( QPtrListIterator< View > it( views ); it.current(); ++it )
+                    {
+                    View* o = it.current();
+                    if( o == v || !o->mapped )
+                        continue;
+                    int ol, ot, orr, ob;
+                    o->frameExtents( ol, ot, orr, ob );
+                    wlr_box og = o->geometry();
+                    if( og.x - ol == fx && og.y - ot == fy )
+                        taken = true;
+                    }
+                if( !taken )
+                    break;
+                fx += 24;
+                fy += 24;
+                }
+        }
+    // KWin keeps windows in the work area: the frame inside, the title bar
+    // at least (a window bigger than the area keeps its top left corner in it)
+    if( fx + fw > area.x + area.width )
+        fx = area.x + area.width - fw;
+    if( fy + fh > area.y + area.height )
+        fy = area.y + area.height - fh;
+    if( fx < area.x )
+        fx = area.x;
+    if( fy < area.y )
+        fy = area.y;
+    v->setPosition( fx + bl - g.x, fy + bt - g.y );
+    }
+
+bool Server::isGrabbed( View* v ) const
+    {
+    return grab_mode != GrabNone && grab_view == v;
     }
 
 void Server::viewMapped( View* v )
@@ -876,6 +1026,7 @@ void Server::viewMapped( View* v )
     v->updateDecoration();
     if( v->x == 0 && v->y == 0 )
         place( v );
+    v->sendGeometry();
     wlr_scene_node_set_enabled( &v->frame->node, true );
     wlr_box g = v->geometry();
     log( "MAP %d %d,%d %dx%d app_id=%s title=%s", v->id, g.x, g.y, g.width, g.height,

@@ -142,6 +142,18 @@ class View
         Decoration* decoration;
         bool maximized;
         int last_w, last_h; // the size of the last commit
+        // kde3-shell (kde3_toplevel_v1): what the application told us, X11's
+        // USPosition, _NET_WM_WINDOW_TYPE, _NET_WM_STATE
+        wl_resource* k3;
+        bool k3_has_position;
+        int k3_x, k3_y; // the frame's top left corner it asked for
+        uint32_t k3_type, k3_states;
+        // the window geometry plus the decoration's borders (no decoration: none)
+        void frameExtents( int& left, int& top, int& right, int& bottom ) const;
+        // tell the client where it is (kde3_toplevel_v1.geometry)
+        void sendGeometry();
+        // the application asked for its frame at x, y
+        void requestPosition( int x, int y );
         int x, y; // of the surface's origin
         bool mapped;
         bool minimized;
@@ -221,6 +233,7 @@ class Server : public QObject
         bool handleShortcut( uint32_t modifiers, xkb_keysym_t sym );
         void focusView( View* v );
         void beginInteractive( View* v, bool move, uint32_t edges );
+        bool isGrabbed( View* v ) const; // being moved or resized
         // a press on a title bar: the move begins after the drag distance
         void pendingMove( View* v );
         void maximize( View* v, bool on );
