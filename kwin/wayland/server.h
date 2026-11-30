@@ -51,6 +51,7 @@ class InternalWindows;
 class InternalWindow;
 class Decoration;
 class Decorations;
+class WindowMenu;
 
 // a wl_listener calling a member function of its owner
 template< class T >
@@ -154,6 +155,11 @@ class View
         void sendGeometry();
         // the application asked for its frame at x, y
         void requestPosition( int x, int y );
+        bool keepAbove() const { return keep_above; }
+        bool keepBelow() const { return keep_below; }
+        bool keep_above, keep_below; // the layer (KWin: Above/Below others)
+        // tell the client its states (kde3_toplevel_v1.states)
+        void sendStates();
         int x, y; // of the surface's origin
         bool mapped;
         bool minimized;
@@ -233,7 +239,24 @@ class Server : public QObject
         bool handleShortcut( uint32_t modifiers, xkb_keysym_t sym );
         void focusView( View* v );
         void beginInteractive( View* v, bool move, uint32_t edges );
+        // the window menu's Move and Resize (KWin: Alt+F7, Alt+F8): the
+        // pointer moves or resizes the window without a button; a click or
+        // Return ends it, Escape puts the window back
+        void beginKeyboardMove( View* v, bool move );
+        void setKeepAbove( View* v, bool on );
+        void setKeepBelow( View* v, bool on );
+        // KWin's window operations menu for v at x, y
+        void showWindowMenu( View* v, int x, int y );
+        // the keys go to one of KWin's own windows (a menu): NULL if not
+        InternalWindow* keyboardTarget() const;
+        // a key while the compositor holds the keyboard (a move from the
+        // menu); true if it took it
+        bool interactiveKey( xkb_keysym_t sym, bool pressed );
+        // the keyboard's keymap and modifiers for KWin's own windows
+        void internalKeymap( wlr_keyboard* k );
+        void internalModifiers( wlr_keyboard* k );
         bool isGrabbed( View* v ) const; // being moved or resized
+        void endInteractive( bool cancel );
         // a press on a title bar: the move begins after the drag distance
         void pendingMove( View* v );
         void maximize( View* v, bool on );
@@ -251,7 +274,10 @@ class Server : public QObject
         wlr_allocator* allocator;
         wlr_scene* scene;
         wlr_scene_tree* background_tree; // the layers, bottom first
+        wlr_scene_tree* below_tree; // keep below others
         wlr_scene_tree* windows_tree;
+        wlr_scene_tree* above_tree; // keep above others
+        WindowMenu* window_menu;
         wlr_scene_output_layout* scene_layout;
         wlr_output_layout* output_layout;
         wlr_xdg_shell* xdg_shell;
@@ -309,6 +335,8 @@ class Server : public QObject
         enum { GrabNone, GrabMove, GrabResize } grab_mode;
         View* grab_view;
         View* pending_move_view;
+        bool grab_by_click; // a move/resize from the menu: no button held
+        InternalWindow* keyboard_internal; // has our keyboard focus
         double pending_x, pending_y;
         double grab_x, grab_y;
         wlr_box grab_geometry;

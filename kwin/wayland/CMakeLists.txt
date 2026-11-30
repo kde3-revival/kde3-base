@@ -39,11 +39,13 @@ kde3_add_executable(kwin_wayland
     internal.cpp
     internaltest.cpp
     decoration.cpp
+    windowmenu.cpp
     ${_kwl_protocol_headers}
     ${_kwl_kde3_shell_c}
   MOC
     server.h
     internaltest.h
+    windowmenu.h
   LINK
     KDE3::kdeui
     kdecorations

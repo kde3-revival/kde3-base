@@ -232,12 +232,12 @@ bool DecoBridge::isSetShade() const
 
 bool DecoBridge::keepAbove() const
     {
-    return false;
+    return d->view->keepAbove();
     }
 
 bool DecoBridge::keepBelow() const
     {
-    return false;
+    return d->view->keepBelow();
     }
 
 bool DecoBridge::isMovable() const
@@ -280,8 +280,14 @@ void DecoBridge::processMousePressEvent( QMouseEvent* e )
         return;
     Server* server = d->view->server;
     server->focusView( d->view );
+    if( e->button() == Qt::RightButton )
+        {
+        // KDE's default for the title bar's right button: the operations menu
+        server->showWindowMenu( d->view, e->globalX(), e->globalY());
+        return;
+        }
     if( e->button() != Qt::LeftButton )
-        return; // the window menu (right button) comes with stage F2
+        return;
     Position pos = d->deco->mousePosition( e->pos());
     if( pos == PositionCenter )
         {
@@ -303,12 +309,15 @@ void DecoBridge::processMousePressEvent( QMouseEvent* e )
     server->beginInteractive( d->view, false, edges );
     }
 
-void DecoBridge::showWindowMenu( const QRect& )
+void DecoBridge::showWindowMenu( const QRect& r )
     {
+    // the decoration's menu button: the menu under it
+    d->view->server->showWindowMenu( d->view, r.left(), r.bottom() + 1 );
     }
 
-void DecoBridge::showWindowMenu( QPoint )
+void DecoBridge::showWindowMenu( QPoint p )
     {
+    d->view->server->showWindowMenu( d->view, p.x(), p.y());
     }
 
 void DecoBridge::performWindowOperation( WindowOperation op )
@@ -341,6 +350,18 @@ void DecoBridge::performWindowOperation( WindowOperation op )
         case CloseOp:
             closeWindow();
             break;
+        case KeepAboveOp:
+            server->setKeepAbove( d->view, !d->view->keepAbove());
+            break;
+        case KeepBelowOp:
+            server->setKeepBelow( d->view, !d->view->keepBelow());
+            break;
+        case OperationsOp:
+            {
+            wlr_box g = d->view->geometry();
+            server->showWindowMenu( d->view, g.x, g.y );
+            break;
+            }
         default:
             break; // desktops, shade, keep above/below, fullscreen: later stages
         }
@@ -428,12 +449,14 @@ void DecoBridge::setShade( bool )
     {
     }
 
-void DecoBridge::setKeepAbove( bool )
+void DecoBridge::setKeepAbove( bool on )
     {
+    d->view->server->setKeepAbove( d->view, on );
     }
 
-void DecoBridge::setKeepBelow( bool )
+void DecoBridge::setKeepBelow( bool on )
     {
+    d->view->server->setKeepBelow( d->view, on );
     }
 
 int DecoBridge::currentDesktop() const

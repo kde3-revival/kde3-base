@@ -11,6 +11,7 @@ License. See the file "COPYING" for the exact licensing terms.
 #include "server.h"
 #include "internal.h"
 #include "decoration.h"
+#include "windowmenu.h"
 #include "kde3-shell-v1-protocol.h"
 
 #include <qapplication.h>
@@ -96,7 +97,8 @@ void Output::destroy( void* )
 View::View( Server* s, wlr_xdg_toplevel* t )
     : id( 0 ), server( s ), toplevel( t ), frame( 0 ), tree( 0 ), xdg_decoration( 0 ), ssd( false ),
       decoration( 0 ), maximized( false ), last_w( 0 ), last_h( 0 ), k3( 0 ), k3_has_position( false ),
-      k3_x( 0 ), k3_y( 0 ), k3_type( 0 ), k3_states( 0 ), x( 0 ), y( 0 ), mapped( false ),
+      k3_x( 0 ), k3_y( 0 ), k3_type( 0 ), k3_states( 0 ), keep_above( false ), keep_below( false ),
+      x( 0 ), y( 0 ), mapped( false ),
       minimized( false ), has_restore( false ), pending_move_x( 0 ), pending_move_y( 0 ),
       pending_edges( 0 )
     {
@@ -170,6 +172,18 @@ void View::sendGeometry()
     int l, t, r, b;
     frameExtents( l, t, r, b );
     kde3_toplevel_v1_send_geometry( k3, g.x, g.y, g.width, g.height, l, t, r, b );
+    }
+
+void View::sendStates()
+    {
+    if( k3 == NULL )
+        return;
+    uint32_t s = k3_states & ~( KDE3_TOPLEVEL_V1_STATE_KEEP_ABOVE | KDE3_TOPLEVEL_V1_STATE_KEEP_BELOW );
+    if( keep_above )
+        s |= KDE3_TOPLEVEL_V1_STATE_KEEP_ABOVE;
+    if( keep_below )
+        s |= KDE3_TOPLEVEL_V1_STATE_KEEP_BELOW;
+    kde3_toplevel_v1_send_states( k3, s );
     }
 
 void View::requestPosition( int fx, int fy )
@@ -438,6 +452,7 @@ Keyboard::~Keyboard()
 
 void Keyboard::modifiers( void* )
     {
+    server->internalModifiers( keyboard );
     wlr_seat_set_keyboard( server->seat, keyboard );
     wlr_seat_keyboard_notify_modifiers( server->seat, &keyboard->modifiers );
     }
@@ -449,8 +464,21 @@ void Keyboard::key( void* data )
     const xkb_keysym_t* syms;
     int nsyms = xkb_state_key_get_syms( keyboard->xkb_state, keycode, &syms );
     uint32_t mods = wlr_keyboard_get_modifiers( keyboard );
+    bool pressed = event->state == WL_KEYBOARD_KEY_STATE_PRESSED;
+    // a move or resize from the window menu holds the keyboard
+    for( int i = 0; i < nsyms; ++i )
+        if( server->interactiveKey( syms[ i ], pressed ))
+            return;
+    // a menu of KWin's has the keyboard while it is open (X11: KWin's grab);
+    // the client keeps its focus, it only gets no keys meanwhile
+    InternalWindow* target = server->keyboardTarget();
+    if( target != NULL )
+        {
+        qt3_internal_keyboard_key( event->keycode, pressed );
+        return;
+        }
     bool handled = false;
-    if( event->state == WL_KEYBOARD_KEY_STATE_PRESSED )
+    if( pressed )
         {
         for( int i = 0; i < nsyms && !handled; ++i )
             handled = server->handleShortcut( mods, syms[ i ] );
@@ -479,6 +507,10 @@ Server::Server()
     {
     pending_move_view = NULL;
     pending_x = pending_y = 0;
+    grab_by_click = false;
+    keyboard_internal = NULL;
+    below_tree = above_tree = NULL;
+    window_menu = NULL;
     internals = NULL;
     decorations = NULL;
     xdg_decoration_mgr = NULL;
@@ -490,6 +522,8 @@ Server::Server()
 
 void Server::shutdown()
     {
+    delete window_menu; // a Qt widget: while Qt runs
+    window_menu = NULL;
     if( display != NULL )
         wl_display_destroy_clients( display );
     delete decorations;
@@ -517,6 +551,8 @@ Server::~Server()
     request_selection_l.disconnect();
     request_primary_selection_l.disconnect();
     new_toplevel_decoration_l.disconnect();
+    delete window_menu;
+    window_menu = NULL;
     delete decorations;
     decorations = NULL;
     delete internals;
@@ -608,7 +644,9 @@ bool Server::start()
     scene = wlr_scene_create();
     scene_layout = wlr_scene_attach_output_layout( scene, output_layout );
     background_tree = wlr_scene_tree_create( &scene->tree );
+    below_tree = wlr_scene_tree_create( &scene->tree );
     windows_tree = wlr_scene_tree_create( &scene->tree );
+    above_tree = wlr_scene_tree_create( &scene->tree );
 
     xdg_shell = wlr_xdg_shell_create( display, 6 );
     new_toplevel_l.connect( &xdg_shell->events.new_toplevel, this, &Server::newToplevel );
@@ -1014,6 +1052,80 @@ void Server::place( View* v )
     v->setPosition( fx + bl - g.x, fy + bt - g.y );
     }
 
+void Server::showWindowMenu( View* v, int x, int y )
+    {
+    if( internals == NULL || v == NULL )
+        return;
+    if( window_menu == NULL )
+        window_menu = new WindowMenu( this );
+    focusView( v );
+    window_menu->show( v, x, y );
+    }
+
+static void setLayer( View* v, wlr_scene_tree* layer )
+    {
+    if( v->frame->node.parent != layer )
+        wlr_scene_node_reparent( &v->frame->node, layer );
+    wlr_scene_node_raise_to_top( &v->frame->node );
+    }
+
+void Server::setKeepAbove( View* v, bool on )
+    {
+    v->keep_above = on;
+    if( on )
+        v->keep_below = false;
+    setLayer( v, on ? above_tree : v->keep_below ? below_tree : windows_tree );
+    if( v->decoration != NULL )
+        {
+        v->decoration->deco->emitKeepAboveChanged( on );
+        if( on )
+            v->decoration->deco->emitKeepBelowChanged( false );
+        }
+    v->sendStates();
+    log( "KEEPABOVE %d %d", v->id, on ? 1 : 0 );
+    }
+
+void Server::setKeepBelow( View* v, bool on )
+    {
+    v->keep_below = on;
+    if( on )
+        v->keep_above = false;
+    setLayer( v, on ? below_tree : v->keep_above ? above_tree : windows_tree );
+    if( v->decoration != NULL )
+        {
+        v->decoration->deco->emitKeepBelowChanged( on );
+        if( on )
+            v->decoration->deco->emitKeepAboveChanged( false );
+        }
+    v->sendStates();
+    log( "KEEPBELOW %d %d", v->id, on ? 1 : 0 );
+    }
+
+void Server::beginKeyboardMove( View* v, bool move )
+    {
+    if( v == NULL || v->maximized )
+        return;
+    beginInteractive( v, move, move ? 0 : WLR_EDGE_RIGHT | WLR_EDGE_BOTTOM );
+    if( grab_mode != GrabNone )
+        {
+        grab_by_click = true;
+        log( "%s %d (keyboard)", move ? "MOVING" : "RESIZING", v->id );
+        }
+    }
+
+bool Server::interactiveKey( xkb_keysym_t sym, bool pressed )
+    {
+    if( !grab_by_click || grab_mode == GrabNone || grab_view == NULL )
+        return false;
+    if( !pressed )
+        return true;
+    if( sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter || sym == XKB_KEY_space )
+        endInteractive( false );
+    else if( sym == XKB_KEY_Escape )
+        endInteractive( true );
+    return true; // the client gets no keys meanwhile
+    }
+
 bool Server::isGrabbed( View* v ) const
     {
     return grab_mode != GrabNone && grab_view == v;
@@ -1024,6 +1136,11 @@ void Server::viewMapped( View* v )
     views.removeRef( v );
     views.prepend( v );
     v->updateDecoration();
+    // the layer the application asked for (Qt: WStyle_StaysOnTop)
+    if( v->k3_states & KDE3_TOPLEVEL_V1_STATE_KEEP_ABOVE )
+        setKeepAbove( v, true );
+    else if( v->k3_states & KDE3_TOPLEVEL_V1_STATE_KEEP_BELOW )
+        setKeepBelow( v, true );
     if( v->x == 0 && v->y == 0 )
         place( v );
     v->sendGeometry();
@@ -1036,6 +1153,8 @@ void Server::viewMapped( View* v )
 
 void Server::viewUnmapped( View* v )
     {
+    if( window_menu != NULL )
+        window_menu->forget( v );
     if( pending_move_view == v )
         pending_move_view = NULL;
     log( "UNMAP %d", v->id );
@@ -1064,6 +1183,8 @@ void Server::viewUnmapped( View* v )
 
 void Server::viewDestroyed( View* v )
     {
+    if( window_menu != NULL )
+        window_menu->forget( v );
     if( pending_move_view == v )
         pending_move_view = NULL;
     views.removeRef( v );
@@ -1154,11 +1275,27 @@ bool Server::handleShortcut( uint32_t modifiers, xkb_keysym_t sym )
         cycleFocus();
         return true;
         }
+    View* active = activeView();
     if( sym == XKB_KEY_F4 )
         {
-        View* top = views.isEmpty() ? NULL : views.getFirst();
-        if( top != NULL && top->mapped )
-            wlr_xdg_toplevel_send_close( top->toplevel );
+        if( active != NULL )
+            wlr_xdg_toplevel_send_close( active->toplevel );
+        return true;
+        }
+    if( sym == XKB_KEY_F3 || sym == XKB_KEY_Menu )
+        {
+        // KWin: the menu at the top left corner of the window's client area
+        if( active != NULL )
+            {
+            wlr_box g = active->geometry();
+            showWindowMenu( active, g.x, g.y );
+            }
+        return true;
+        }
+    if( sym == XKB_KEY_F7 || sym == XKB_KEY_F8 )
+        {
+        if( active != NULL )
+            beginKeyboardMove( active, sym == XKB_KEY_F7 );
         return true;
         }
     return false;
@@ -1195,8 +1332,59 @@ View* Server::viewAt( double lx, double ly, wlr_surface** surface, double* sx, d
     return tree != NULL ? static_cast< View* >( tree->node.data ) : NULL;
     }
 
+InternalWindow* Server::keyboardTarget() const
+    {
+    return internals != NULL ? internals->grabbingPopup() : NULL;
+    }
+
+// the keyboard focus of KWin's own windows follows the topmost menu
+static void updateInternalKeyboard( Server* s, InternalWindow*& current )
+    {
+    InternalWindow* target = s->keyboardTarget();
+    if( target == current )
+        return;
+    if( current != NULL )
+        qt3_internal_keyboard_leave( current->id );
+    current = target;
+    if( current != NULL )
+        {
+        wlr_keyboard* k = wlr_seat_get_keyboard( s->seat );
+        if( k != NULL )
+            {
+            s->internalKeymap( k );
+            s->internalModifiers( k );
+            }
+        qt3_internal_keyboard_enter( current->id );
+        }
+    }
+
+void Server::internalKeymap( wlr_keyboard* k )
+    {
+    if( internals == NULL || k == NULL || k->keymap == NULL )
+        return;
+    static xkb_keymap* sent = NULL;
+    if( sent == k->keymap )
+        return;
+    sent = k->keymap;
+    char* text = xkb_keymap_get_as_string( k->keymap, XKB_KEYMAP_FORMAT_TEXT_V1 );
+    if( text != NULL )
+        {
+        qt3_internal_keyboard_keymap( text );
+        free( text );
+        }
+    }
+
+void Server::internalModifiers( wlr_keyboard* k )
+    {
+    if( internals == NULL || k == NULL )
+        return;
+    qt3_internal_keyboard_modifiers( k->modifiers.depressed, k->modifiers.latched,
+        k->modifiers.locked, k->modifiers.group );
+    }
+
 void Server::internalMapped( InternalWindow* w )
     {
+    updateInternalKeyboard( this, keyboard_internal );
     for( QPtrListIterator< View > it( views ); it.current(); ++it )
         if( it.current()->decoration != NULL && (int) it.current()->decoration->widgetId() == w->id )
             it.current()->decoration->attach( w );
@@ -1204,8 +1392,14 @@ void Server::internalMapped( InternalWindow* w )
     processMotion( now());
     }
 
-void Server::internalUnmapped( InternalWindow* )
+void Server::internalUnmapped( InternalWindow* w )
     {
+    if( keyboard_internal == w )
+        {
+        qt3_internal_keyboard_leave( w->id );
+        keyboard_internal = NULL;
+        }
+    updateInternalKeyboard( this, keyboard_internal );
     processMotion( now());
     }
 
@@ -1331,10 +1525,48 @@ void Server::cursorMotionAbsolute( void* data )
     processMotion( event->time_msec );
     }
 
+void Server::endInteractive( bool cancel )
+    {
+    if( grab_mode == GrabNone )
+        return;
+    View* v = grab_view;
+    bool resize = grab_mode == GrabResize;
+    grab_mode = GrabNone;
+    grab_view = NULL;
+    grab_by_click = false;
+    if( v != NULL )
+        {
+        v->pending_edges = 0;
+        if( cancel )
+            v->setGeometry( grab_geometry ); // Escape: where it was
+        if( resize )
+            wlr_xdg_toplevel_set_resizing( v->toplevel, false );
+        wlr_box g = cancel ? grab_geometry : v->geometry();
+        log( "GEOM %d %d,%d %dx%d", v->id, g.x, g.y, g.width, g.height );
+        }
+    processMotion( now());
+    }
+
 void Server::pointerButton( uint32_t time, uint32_t button, bool pressed )
     {
     if( !pressed )
         pending_move_view = NULL;
+    // a move or resize from the window menu ends with a click
+    static uint32_t swallow_release = 0;
+    if( grab_by_click && grab_mode != GrabNone )
+        {
+        if( pressed )
+            {
+            endInteractive( false );
+            swallow_release = button;
+            }
+        return;
+        }
+    if( !pressed && swallow_release == button )
+        {
+        swallow_release = 0;
+        return;
+        }
     if( internals != NULL && internals->pointerWindow() != NULL && grab_mode == GrabNone )
         {
         int b = button == BTN_LEFT ? 1 : button == BTN_RIGHT ? 2 : button == BTN_MIDDLE ? 3 : 0;
@@ -1352,19 +1584,9 @@ void Server::pointerButton( uint32_t time, uint32_t button, bool pressed )
         {
         if( grab_mode != GrabNone )
             {
-            if( grab_view != NULL )
-                {
-                if( grab_mode == GrabResize )
-                    wlr_xdg_toplevel_set_resizing( grab_view->toplevel, false );
-                grab_view->pending_edges = 0;
-                wlr_box g = grab_view->geometry();
-                log( "GEOM %d %d,%d %dx%d", grab_view->id, g.x, g.y, g.width, g.height );
-                }
-            grab_mode = GrabNone;
-            grab_view = NULL;
+            endInteractive( false );
             // the client never saw the press (Alt+drag) or gave the grab to us
             wlr_seat_pointer_notify_button( seat, time, button, WL_POINTER_BUTTON_STATE_RELEASED );
-            processMotion( time );
             return;
             }
         wlr_seat_pointer_notify_button( seat, time, button, WL_POINTER_BUTTON_STATE_RELEASED );
