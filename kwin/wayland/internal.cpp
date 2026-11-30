@@ -11,8 +11,38 @@ License. See the file "COPYING" for the exact licensing terms.
 #include "internal.h"
 #include "server.h"
 
+#include <dlfcn.h>
 #include <stdlib.h>
 #include <string.h>
+
+Qt3InternalApi qt3i;
+
+bool qtInternalResolve()
+    {
+    struct { const char* name; void** ptr; } const symbols[] =
+        {
+        { "qt3_internal_platform", (void**) &qt3i.platform },
+        { "qt3_internal_pointer_enter", (void**) &qt3i.pointer_enter },
+        { "qt3_internal_pointer_motion", (void**) &qt3i.pointer_motion },
+        { "qt3_internal_pointer_button", (void**) &qt3i.pointer_button },
+        { "qt3_internal_pointer_leave", (void**) &qt3i.pointer_leave },
+        { "qt3_internal_pointer_wheel", (void**) &qt3i.pointer_wheel },
+        { "qt3_internal_keyboard_keymap", (void**) &qt3i.keyboard_keymap },
+        { "qt3_internal_keyboard_enter", (void**) &qt3i.keyboard_enter },
+        { "qt3_internal_keyboard_leave", (void**) &qt3i.keyboard_leave },
+        { "qt3_internal_keyboard_key", (void**) &qt3i.keyboard_key },
+        { "qt3_internal_keyboard_modifiers", (void**) &qt3i.keyboard_modifiers }
+        };
+    bool all = true;
+    for( unsigned int i = 0; i < sizeof( symbols ) / sizeof( symbols[ 0 ] ); ++i )
+        {
+        *symbols[ i ].ptr = dlsym( RTLD_DEFAULT, symbols[ i ].name );
+        all = all && *symbols[ i ].ptr != NULL;
+        }
+    if( !all )
+        memset( &qt3i, 0, sizeof( qt3i ));
+    return all;
+    }
 
 namespace KWinWayland
 {
@@ -119,7 +149,10 @@ InternalWindows::~InternalWindows()
 
 bool InternalWindows::available()
     {
-    return qt3_internal_platform != NULL && qt3_internal_pointer_enter != NULL;
+    static int resolved = -1;
+    if( resolved < 0 )
+        resolved = qtInternalResolve() ? 1 : 0;
+    return resolved == 1;
     }
 
 bool InternalWindows::install( int screen_width, int screen_height )
