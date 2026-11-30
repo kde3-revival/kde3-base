@@ -67,7 +67,7 @@ static wlr_buffer* copyBuffer( const unsigned char* pixels, int w, int h, int st
 
 InternalWindow::InternalWindow( InternalWindows* o, int i )
     : id( i ), parent( 0 ), popup( false ), grab( false ), mapped( false ), node( 0 ),
-      tree( 0 ), tree_x( 0 ), tree_y( 0 ), owner( o )
+      tree( 0 ), tree_x( 0 ), tree_y( 0 ), decoration( 0 ), owner( o )
     {
     memset( &geometry, 0, sizeof( geometry ));
     tree = owner->layer;
@@ -87,6 +87,13 @@ void InternalWindow::reparent( wlr_scene_tree* t, int tx, int ty )
     tree_y = ty;
     wlr_scene_node_reparent( &node->node, t );
     updatePosition();
+    }
+
+void InternalWindow::detach()
+    {
+    decoration = NULL;
+    wlr_scene_node_set_enabled( &node->node, false );
+    reparent( owner->layer, 0, 0 );
     }
 
 void InternalWindow::updatePosition()
@@ -185,6 +192,18 @@ void InternalWindows::pointerButton( int button, bool pressed )
     qt3_internal_pointer_button( button, pressed );
     }
 
+void InternalWindows::releasePointer()
+    {
+    if( ptr == NULL )
+        return;
+    for( int b = 1; b <= 3; ++b )
+        if( buttons & ( 1 << b ))
+            qt3_internal_pointer_button( b, false );
+    buttons = 0;
+    qt3_internal_pointer_leave( ptr->id );
+    ptr = NULL;
+    }
+
 void InternalWindows::pointerWheel( int delta, bool horizontal )
     {
     if( ptr != NULL )
@@ -210,7 +229,8 @@ void InternalWindows::map( void* data, int id, int parent, int popup, int grab, 
     win->geometry.y = y;
     win->geometry.width = w;
     win->geometry.height = h;
-    win->updatePosition();
+    if( win->decoration == NULL )
+        win->updatePosition();
     wlr_scene_node_set_enabled( &win->node->node, true );
     if( win->tree == self->layer )
         wlr_scene_node_raise_to_top( &win->node->node );
@@ -245,7 +265,8 @@ void InternalWindows::geometry( void* data, int id, int x, int y, int w, int h )
     win->geometry.y = y;
     win->geometry.width = w;
     win->geometry.height = h;
-    win->updatePosition();
+    if( win->decoration == NULL ) // a decoration follows its client (Decoration::layout())
+        win->updatePosition();
     }
 
 void InternalWindows::update( void* data, int id, const unsigned char* pixels, int w, int h, int stride )

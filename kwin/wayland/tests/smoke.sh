@@ -15,7 +15,9 @@ mkfifo "$RUN/ctl"
 export XDG_RUNTIME_DIR=$RUN XKB_DEFAULT_LAYOUT=ro LANG=ro_RO.UTF-8 LC_ALL=ro_RO.UTF-8
 unset DISPLAY WAYLAND_DISPLAY
 rm -f "$OUT"/*.png "$OUT"/wltest*.out "$OUT"/kwl.log
+# the clients draw their own frames here (KWin's decorations: decorations.sh)
 WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=1 KWIN_WAYLAND_TEST_INTERNAL=1 \
+  KWIN_WAYLAND_NO_DECORATIONS=1 \
   KWIN_WAYLAND_CONTROL=$RUN/ctl "$KWL" > "$OUT/kwl.log" 2>&1 &
 KPID=$!
 trap 'kill $KPID 2>/dev/null; wait $KPID 2>/dev/null; rm -rf "$RUN"' EXIT

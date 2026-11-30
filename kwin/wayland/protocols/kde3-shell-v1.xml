@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="kde3_shell_v1">
+  <copyright>
+    Copyright (C) 2026 The KDE3 revival project
+
+    Permission is hereby granted, free of charge, to any person obtaining a
+    copy of this software and associated documentation files (the "Software"),
+    to deal in the Software without restriction, including without limitation
+    the rights to use, copy, modify, merge, publish, distribute, sublicense,
+    and/or sell copies of the Software, and to permit persons to whom the
+    Software is furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice (including the next
+    paragraph) shall be included in all copies or substantial portions of the
+    Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+    THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+    FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    DEALINGS IN THE SOFTWARE.
+  </copyright>
+
+  <interface name="kde3_shell_v1" version="1">
+    <description summary="KDE 3's additions to xdg-shell (kwin_wayland)">
+      The private protocol of kwin_wayland, KWin 3 as a Wayland compositor,
+      and Qt 3 (kde3-packaging docs/kwin3-wayland-design.md, section 6.1):
+      what KDE 3 applications had on X11 through NETWM and that xdg-shell
+      does not offer.
+
+      Version 1 only says by its presence that the compositor draws KWin's
+      decorations around every toplevel (xdg-decoration answers server
+      side): Qt 3 then draws no frame of its own.  Later versions add the
+      positions applications ask for, window types and states.
+    </description>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the kde3_shell_v1 object"/>
+    </request>
+  </interface>
+</protocol>

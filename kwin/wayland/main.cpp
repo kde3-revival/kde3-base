@@ -23,6 +23,8 @@ License. See the file "COPYING" for the exact licensing terms.
 #include <qapplication.h>
 #include <qstringlist.h>
 
+#include <kinstance.h>
+
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
@@ -88,10 +90,15 @@ int main( int argc, char* argv[] )
     // without it Qt runs without a window system
     bool gui = !getenv( "KWIN_WAYLAND_NO_INTERNAL" ) && server.installInternalPlatform();
     QApplication app( argc, argv, gui );
+    // KGlobal (kwinrc, the icon loader, the plugins' library loader)
+    KInstance instance( "kwin" );
     server.attachToQt();
+    server.loadDecorations();
     if( gui && getenv( "KWIN_WAYLAND_TEST_INTERNAL" ))
         ( new KWinWayland::InternalTest( &server ))->show();
     for( QStringList::ConstIterator it = commands.begin(); it != commands.end(); ++it )
         runCommand(( *it ).local8Bit());
-    return app.exec();
+    int ret = app.exec();
+    server.shutdown();
+    return ret;
     }

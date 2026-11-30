@@ -30,6 +30,7 @@ namespace KWinWayland
 
 class Server;
 class InternalWindows;
+class Decoration;
 
 class InternalWindow
     {
@@ -46,7 +47,10 @@ class InternalWindow
         // (a decoration); position() is relative to that tree
         wlr_scene_tree* tree;
         int tree_x, tree_y; // the tree's position in the layout
+        Decoration* decoration; // it is the widget of this decoration (NULL: no)
         void reparent( wlr_scene_tree* t, int tx, int ty );
+        // back to the internal layer (the tree it was in goes away), hidden
+        void detach();
         void updatePosition();
     private:
         InternalWindows* owner;
@@ -71,6 +75,9 @@ class InternalWindows
         void pointerButton( int button, bool pressed );
         void pointerWheel( int delta, bool horizontal );
         InternalWindow* pointerWindow() const { return ptr; }
+        // the compositor takes the pointer (a move or resize from a
+        // decoration): Qt gets the release and a leave
+        void releasePointer();
         const char* cursorName() const { return cursor_name; }
         Server* server;
         wlr_scene_tree* layer; // above the clients

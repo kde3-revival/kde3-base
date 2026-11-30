@@ -10,6 +10,8 @@ License. See the file "COPYING" for the exact licensing terms.
 
 #include "server.h"
 #include "internal.h"
+#include "decoration.h"
+#include "kde3-shell-v1-protocol.h"
 
 #include <qapplication.h>
 #include <qeventloop.h>
@@ -92,15 +94,18 @@ void Output::destroy( void* )
 // ---------------------------------------------------------------- View
 
 View::View( Server* s, wlr_xdg_toplevel* t )
-    : id( 0 ), server( s ), toplevel( t ), tree( 0 ), x( 0 ), y( 0 ), mapped( false ),
+    : id( 0 ), server( s ), toplevel( t ), frame( 0 ), tree( 0 ), xdg_decoration( 0 ), ssd( false ),
+      decoration( 0 ), maximized( false ), last_w( 0 ), last_h( 0 ), x( 0 ), y( 0 ), mapped( false ),
       minimized( false ), has_restore( false ), pending_move_x( 0 ), pending_move_y( 0 ),
       pending_edges( 0 )
     {
     memset( &restore, 0, sizeof( restore ));
-    tree = wlr_scene_xdg_surface_create( server->windows_tree, t->base );
+    frame = wlr_scene_tree_create( server->windows_tree );
+    frame->node.data = this;
+    tree = wlr_scene_xdg_surface_create( frame, t->base );
     tree->node.data = this;
     t->base->data = tree; // the parent of its popups
-    wlr_scene_node_set_enabled( &tree->node, false ); // shown when mapped
+    wlr_scene_node_set_enabled( &frame->node, false ); // shown when mapped
     map_l.connect( &t->base->surface->events.map, this, &View::map );
     unmap_l.connect( &t->base->surface->events.unmap, this, &View::unmap );
     commit_l.connect( &t->base->surface->events.commit, this, &View::commit );
@@ -115,6 +120,8 @@ View::View( Server* s, wlr_xdg_toplevel* t )
 
 View::~View()
     {
+    delete decoration;
+    wlr_scene_node_destroy( &frame->node );
     }
 
 QString View::title() const
@@ -139,7 +146,9 @@ void View::setPosition( int nx, int ny )
     {
     x = nx;
     y = ny;
-    wlr_scene_node_set_position( &tree->node, x, y );
+    wlr_scene_node_set_position( &frame->node, x, y );
+    if( decoration != NULL )
+        decoration->layout();
     }
 
 void View::setGeometry( const wlr_box& b )
@@ -170,6 +179,7 @@ void View::commit( void* )
             WLR_XDG_TOPLEVEL_WM_CAPABILITIES_MAXIMIZE | WLR_XDG_TOPLEVEL_WM_CAPABILITIES_FULLSCREEN
             | WLR_XDG_TOPLEVEL_WM_CAPABILITIES_MINIMIZE );
         wlr_xdg_toplevel_set_size( toplevel, 0, 0 );
+        configureDecorationMode();
         return;
         }
     // a resize from the left or top edge keeps the opposite edge in place:
@@ -184,10 +194,79 @@ void View::commit( void* )
             ny = pending_move_y - g.height - g.y;
         setPosition( nx, ny );
         }
+    const wlr_box& g = toplevel->base->geometry;
+    if( g.width != last_w || g.height != last_h )
+        {
+        last_w = g.width;
+        last_h = g.height;
+        if( decoration != NULL )
+            decoration->layout();
+        }
+    }
+
+void View::configureDecorationMode()
+    {
+    if( xdg_decoration == NULL || !toplevel->base->initialized )
+        return;
+    // KWin decorates when it can; else the client's wish (client side if none)
+    wlr_xdg_toplevel_decoration_v1_mode mode = server->decorations != NULL
+        ? WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE
+        : xdg_decoration->requested_mode != WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_NONE
+            ? xdg_decoration->requested_mode : WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE;
+    wlr_xdg_toplevel_decoration_v1_set_mode( xdg_decoration, mode );
+    ssd = mode == WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE;
+    if( mapped )
+        updateDecoration();
+    }
+
+void View::setXdgDecoration( wlr_xdg_toplevel_decoration_v1* d )
+    {
+    xdg_decoration = d;
+    deco_mode_l.connect( &d->events.request_mode, this, &View::decorationRequestMode );
+    deco_destroy_l.connect( &d->events.destroy, this, &View::decorationDestroy );
+    configureDecorationMode();
+    }
+
+void View::decorationRequestMode( void* )
+    {
+    configureDecorationMode();
+    }
+
+void View::decorationDestroy( void* )
+    {
+    deco_mode_l.disconnect();
+    deco_destroy_l.disconnect();
+    xdg_decoration = NULL;
+    ssd = false;
+    if( mapped )
+        updateDecoration();
+    }
+
+void View::updateDecoration()
+    {
+    bool want = mapped && ssd && server->decorations != NULL && !toplevel->scheduled.fullscreen;
+    if( want && decoration == NULL )
+        {
+        decoration = new Decoration( this, server->decorations );
+        if( !decoration->valid())
+            {
+            delete decoration;
+            decoration = NULL;
+            }
+        else
+            decoration->show();
+        }
+    else if( !want && decoration != NULL )
+        {
+        delete decoration;
+        decoration = NULL;
+        }
     }
 
 void View::destroy( void* )
     {
+    deco_mode_l.disconnect();
+    deco_destroy_l.disconnect();
     map_l.disconnect();
     unmap_l.disconnect();
     commit_l.disconnect();
@@ -235,6 +314,8 @@ void View::setTitle( void* )
     {
     if( mapped )
         server->log( "TITLE %d %s", id, title().utf8().data());
+    if( decoration != NULL )
+        decoration->deco->captionChange();
     }
 
 // ---------------------------------------------------------------- Popup
@@ -358,10 +439,25 @@ Server::Server()
       control_fd( -1 ), next_id( 1 ), grab_mode( GrabNone ), grab_view( 0 ), grab_x( 0 ),
       grab_y( 0 ), grab_edges( 0 ), virtual_keyboard_mgr( 0 )
     {
+    pending_move_view = NULL;
+    pending_x = pending_y = 0;
     internals = NULL;
+    decorations = NULL;
+    xdg_decoration_mgr = NULL;
+    kde3_shell = NULL;
     memset( &grab_geometry, 0, sizeof( grab_geometry ));
     outputs.setAutoDelete( true );
     keyboards.setAutoDelete( false );
+    }
+
+void Server::shutdown()
+    {
+    if( display != NULL )
+        wl_display_destroy_clients( display );
+    delete decorations;
+    decorations = NULL;
+    delete internals;
+    internals = NULL;
     }
 
 Server::~Server()
@@ -382,6 +478,9 @@ Server::~Server()
     request_cursor_l.disconnect();
     request_selection_l.disconnect();
     request_primary_selection_l.disconnect();
+    new_toplevel_decoration_l.disconnect();
+    delete decorations;
+    decorations = NULL;
     delete internals;
     internals = NULL;
     keyboards.setAutoDelete( true );
@@ -476,6 +575,9 @@ bool Server::start()
     xdg_shell = wlr_xdg_shell_create( display, 6 );
     new_toplevel_l.connect( &xdg_shell->events.new_toplevel, this, &Server::newToplevel );
     new_popup_l.connect( &xdg_shell->events.new_popup, this, &Server::newPopup );
+    xdg_decoration_mgr = wlr_xdg_decoration_manager_v1_create( display );
+    new_toplevel_decoration_l.connect( &xdg_decoration_mgr->events.new_toplevel_decoration, this,
+        &Server::newToplevelDecoration );
 
     cursor = wlr_cursor_create();
     wlr_cursor_attach_output_layout( cursor, output_layout );
@@ -529,6 +631,61 @@ bool Server::installInternalPlatform()
         return false;
         }
     return true;
+    }
+
+// kde3-shell v1: its presence says that KWin draws the decorations
+static void kde3ShellDestroy( wl_client*, wl_resource* resource )
+    {
+    wl_resource_destroy( resource );
+    }
+
+static const struct kde3_shell_v1_interface kde3_shell_impl = { kde3ShellDestroy };
+
+static void kde3ShellBind( wl_client* client, void*, uint32_t version, uint32_t id )
+    {
+    wl_resource* resource = wl_resource_create( client, &kde3_shell_v1_interface, version, id );
+    if( resource == NULL )
+        {
+        wl_client_post_no_memory( client );
+        return;
+        }
+    wl_resource_set_implementation( resource, &kde3_shell_impl, NULL, NULL );
+    }
+
+void Server::loadDecorations()
+    {
+    if( internals == NULL || getenv( "KWIN_WAYLAND_NO_DECORATIONS" ))
+        return;
+    new DecoOptions; // KDecoration::options(), for the whole run
+    decorations = new Decorations( this );
+    if( !decorations->loaded())
+        {
+        delete decorations;
+        decorations = NULL;
+        return;
+        }
+    kde3_shell = wl_global_create( display, &kde3_shell_v1_interface, 1, this, kde3ShellBind );
+    }
+
+View* Server::activeView() const
+    {
+    wlr_surface* focused = seat->keyboard_state.focused_surface;
+    if( focused == NULL )
+        return NULL;
+    for( QPtrListIterator< View > it( views ); it.current(); ++it )
+        if( it.current()->toplevel->base->surface == focused )
+            return it.current();
+    return NULL;
+    }
+
+void Server::newToplevelDecoration( void* data )
+    {
+    wlr_xdg_toplevel_decoration_v1* d = static_cast< wlr_xdg_toplevel_decoration_v1* >( data );
+    wlr_scene_tree* tree = static_cast< wlr_scene_tree* >( d->toplevel->base->data );
+    View* v = tree != NULL ? static_cast< View* >( tree->node.data ) : NULL;
+    if( v == NULL )
+        return;
+    v->setXdgDecoration( d );
     }
 
 void Server::attachToQt()
@@ -684,8 +841,11 @@ void Server::place( View* v )
     {
     wlr_box area = outputArea( NULL );
     const wlr_box& g = v->toplevel->base->geometry;
-    int px = area.x + ( area.width - g.width ) / 2;
-    int py = area.y + ( area.height - g.height ) / 2;
+    int bl = 0, br = 0, bt = 0, bb = 0;
+    if( v->decoration != NULL )
+        v->decoration->borders( bl, br, bt, bb );
+    int px = area.x + ( area.width - g.width - bl - br ) / 2 + bl;
+    int py = area.y + ( area.height - g.height - bt - bb ) / 2 + bt;
     for( int i = 0; i < 20; ++i )
         {
         bool taken = false;
@@ -702,10 +862,10 @@ void Server::place( View* v )
         px += 24;
         py += 24;
         }
-    if( px < area.x )
-        px = area.x;
-    if( py < area.y )
-        py = area.y;
+    if( px - bl < area.x )
+        px = area.x + bl;
+    if( py - bt < area.y )
+        py = area.y + bt;
     v->setPosition( px - g.x, py - g.y );
     }
 
@@ -713,9 +873,10 @@ void Server::viewMapped( View* v )
     {
     views.removeRef( v );
     views.prepend( v );
+    v->updateDecoration();
     if( v->x == 0 && v->y == 0 )
         place( v );
-    wlr_scene_node_set_enabled( &v->tree->node, true );
+    wlr_scene_node_set_enabled( &v->frame->node, true );
     wlr_box g = v->geometry();
     log( "MAP %d %d,%d %dx%d app_id=%s title=%s", v->id, g.x, g.y, g.width, g.height,
         v->appId().utf8().data(), v->title().utf8().data());
@@ -724,13 +885,16 @@ void Server::viewMapped( View* v )
 
 void Server::viewUnmapped( View* v )
     {
+    if( pending_move_view == v )
+        pending_move_view = NULL;
     log( "UNMAP %d", v->id );
     if( grab_view == v )
         {
         grab_mode = GrabNone;
         grab_view = NULL;
         }
-    wlr_scene_node_set_enabled( &v->tree->node, false );
+    wlr_scene_node_set_enabled( &v->frame->node, false );
+    v->updateDecoration(); // gone while unmapped
     views.removeRef( v );
     // the topmost visible window gets the focus (F2: KWin's activation rules)
     wlr_surface* focused = seat->keyboard_state.focused_surface;
@@ -749,6 +913,8 @@ void Server::viewUnmapped( View* v )
 
 void Server::viewDestroyed( View* v )
     {
+    if( pending_move_view == v )
+        pending_move_view = NULL;
     views.removeRef( v );
     if( grab_view == v )
         {
@@ -762,13 +928,17 @@ void Server::focusView( View* v )
     {
     if( v == NULL )
         {
+        View* prev_view = activeView();
         wlr_seat_keyboard_notify_clear_focus( seat );
+        if( prev_view != NULL && prev_view->decoration != NULL )
+            prev_view->decoration->deco->activeChange();
         return;
         }
     wlr_surface* surface = v->toplevel->base->surface;
     wlr_surface* prev = seat->keyboard_state.focused_surface;
     if( prev != surface )
         {
+        View* prev_view = activeView();
         if( prev != NULL )
             {
             wlr_xdg_toplevel* prev_toplevel = wlr_xdg_toplevel_try_from_wlr_surface( prev );
@@ -782,11 +952,15 @@ void Server::focusView( View* v )
         else
             wlr_seat_keyboard_notify_enter( seat, surface, NULL, 0, NULL );
         log( "FOCUS %d", v->id );
+        if( prev_view != NULL && prev_view->decoration != NULL )
+            prev_view->decoration->deco->activeChange();
+        if( v->decoration != NULL )
+            v->decoration->deco->activeChange();
         }
     // raise
     views.removeRef( v );
     views.prepend( v );
-    wlr_scene_node_raise_to_top( &v->tree->node );
+    wlr_scene_node_raise_to_top( &v->frame->node );
     }
 
 void Server::cycleFocus()
@@ -802,7 +976,7 @@ void Server::cycleFocus()
     if( last->minimized )
         {
         last->minimized = false;
-        wlr_scene_node_set_enabled( &last->tree->node, true );
+        wlr_scene_node_set_enabled( &last->frame->node, true );
         }
     focusView( last );
     }
@@ -870,8 +1044,11 @@ View* Server::viewAt( double lx, double ly, wlr_surface** surface, double* sx, d
     return tree != NULL ? static_cast< View* >( tree->node.data ) : NULL;
     }
 
-void Server::internalMapped( InternalWindow* )
+void Server::internalMapped( InternalWindow* w )
     {
+    for( QPtrListIterator< View > it( views ); it.current(); ++it )
+        if( it.current()->decoration != NULL && (int) it.current()->decoration->widgetId() == w->id )
+            it.current()->decoration->attach( w );
     // a grabbing popup takes the pointer at once (Qt's menus)
     processMotion( now());
     }
@@ -894,6 +1071,8 @@ void Server::beginInteractive( View* v, bool move, uint32_t edges )
     if( !v->mapped || v->toplevel->current.maximized || v->toplevel->current.fullscreen )
         return;
     focusView( v );
+    if( internals != NULL )
+        internals->releasePointer(); // a drag on a decoration
     grab_view = v;
     grab_mode = move ? GrabMove : GrabResize;
     grab_geometry = v->geometry();
@@ -904,8 +1083,30 @@ void Server::beginInteractive( View* v, bool move, uint32_t edges )
         wlr_xdg_toplevel_set_resizing( v->toplevel, true );
     }
 
+void Server::pendingMove( View* v )
+    {
+    if( !v->mapped || v->maximized || v->toplevel->current.fullscreen )
+        return;
+    pending_move_view = v;
+    pending_x = cursor->x;
+    pending_y = cursor->y;
+    }
+
 void Server::processMotion( uint32_t time )
     {
+    if( pending_move_view != NULL && grab_mode == GrabNone )
+        {
+        double dx = cursor->x - pending_x, dy = cursor->y - pending_y;
+        if( QABS( dx ) + QABS( dy ) >= QApplication::startDragDistance())
+            {
+            View* v = pending_move_view;
+            pending_move_view = NULL;
+            beginInteractive( v, true, 0 );
+            // from where the button went down: the window follows exactly
+            grab_x = pending_x;
+            grab_y = pending_y;
+            }
+        }
     if( grab_mode == GrabMove && grab_view != NULL )
         {
         const wlr_box& g = grab_view->toplevel->base->geometry;
@@ -981,10 +1182,16 @@ void Server::cursorMotionAbsolute( void* data )
 
 void Server::pointerButton( uint32_t time, uint32_t button, bool pressed )
     {
+    if( !pressed )
+        pending_move_view = NULL;
     if( internals != NULL && internals->pointerWindow() != NULL && grab_mode == GrabNone )
         {
         int b = button == BTN_LEFT ? 1 : button == BTN_RIGHT ? 2 : button == BTN_MIDDLE ? 3 : 0;
-        if( b != 0 )
+        // a press on a decoration activates and raises its window
+        Decoration* d = internals->pointerWindow()->decoration;
+        if( pressed && d != NULL )
+            focusView( d->view );
+        if( b != 0 && internals->pointerWindow() != NULL )
             internals->pointerButton( b, pressed );
         if( !pressed )
             processMotion( time ); // the window under the pointer may be another one now
@@ -1088,33 +1295,39 @@ void Server::requestPrimarySelection( void* data )
 
 void Server::maximize( View* v, bool on )
     {
-    if( on == v->toplevel->current.maximized && on == v->toplevel->scheduled.maximized )
+    if( on == v->maximized && on == v->toplevel->scheduled.maximized )
         {
         wlr_xdg_surface_schedule_configure( v->toplevel->base );
         return;
         }
+    if( on && !v->has_restore )
+        {
+        v->restore = v->geometry();
+        v->has_restore = true;
+        }
+    v->maximized = on;
+    wlr_xdg_toplevel_set_maximized( v->toplevel, on );
+    // the decoration first: its borders depend on the state (KWin's
+    // "borderless maximized windows")
+    int bl = 0, br = 0, bt = 0, bb = 0;
+    if( v->decoration != NULL )
+        {
+        v->decoration->deco->maximizeChange();
+        v->decoration->borders( bl, br, bt, bb );
+        }
     if( on )
         {
-        if( !v->has_restore )
-            {
-            v->restore = v->geometry();
-            v->has_restore = true;
-            }
         wlr_box area = outputArea( v );
-        wlr_xdg_toplevel_set_maximized( v->toplevel, true );
-        v->setGeometry( area );
+        wlr_box client = { area.x + bl, area.y + bt, area.width - bl - br, area.height - bt - bb };
+        v->setGeometry( client );
+        }
+    else if( v->has_restore )
+        {
+        v->setGeometry( v->restore );
+        v->has_restore = false;
         }
     else
-        {
-        wlr_xdg_toplevel_set_maximized( v->toplevel, false );
-        if( v->has_restore )
-            {
-            v->setGeometry( v->restore );
-            v->has_restore = false;
-            }
-        else
-            wlr_xdg_toplevel_set_size( v->toplevel, 0, 0 );
-        }
+        wlr_xdg_toplevel_set_size( v->toplevel, 0, 0 );
     log( "MAXIMIZE %d %d", v->id, on ? 1 : 0 );
     }
 
@@ -1129,13 +1342,16 @@ void Server::fullscreen( View* v, bool on )
             }
         wlr_box area = outputArea( v );
         wlr_xdg_toplevel_set_fullscreen( v->toplevel, true );
+        delete v->decoration;
+        v->decoration = NULL;
         wlr_xdg_toplevel_set_size( v->toplevel, area.width, area.height );
         v->setPosition( area.x, area.y );
-        wlr_scene_node_raise_to_top( &v->tree->node );
+        wlr_scene_node_raise_to_top( &v->frame->node );
         }
     else
         {
         wlr_xdg_toplevel_set_fullscreen( v->toplevel, false );
+        v->updateDecoration();
         if( v->has_restore )
             {
             v->setGeometry( v->restore );
@@ -1150,7 +1366,7 @@ void Server::minimize( View* v )
     if( !v->mapped || v->minimized )
         return;
     v->minimized = true;
-    wlr_scene_node_set_enabled( &v->tree->node, false );
+    wlr_scene_node_set_enabled( &v->frame->node, false );
     // to the bottom of the stack: Alt+Tab brings it back
     views.removeRef( v );
     views.append( v );

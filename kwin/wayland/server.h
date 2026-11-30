@@ -49,6 +49,8 @@ namespace KWinWayland
 class Server;
 class InternalWindows;
 class InternalWindow;
+class Decoration;
+class Decorations;
 
 // a wl_listener calling a member function of its owner
 template< class T >
@@ -117,6 +119,13 @@ class View
         void requestFullscreen( void* );
         void requestMinimize( void* );
         void setTitle( void* );
+        void setXdgDecoration( wlr_xdg_toplevel_decoration_v1* d );
+        void decorationRequestMode( void* );
+        void decorationDestroy( void* );
+        // xdg-decoration: answer the client (server side when KWin decorates)
+        void configureDecorationMode();
+        // KWin's decoration (server side) for a mapped client, or none
+        void updateDecoration();
         QString title() const;
         QString appId() const;
         // the window geometry (without the client's shadows) in layout coordinates
@@ -126,7 +135,13 @@ class View
         int id;
         Server* server;
         wlr_xdg_toplevel* toplevel;
-        wlr_scene_tree* tree;
+        wlr_scene_tree* frame; // in the windows layer: the decoration, then tree
+        wlr_scene_tree* tree; // the client's surfaces
+        wlr_xdg_toplevel_decoration_v1* xdg_decoration;
+        bool ssd; // the client agreed to server side decorations
+        Decoration* decoration;
+        bool maximized;
+        int last_w, last_h; // the size of the last commit
         int x, y; // of the surface's origin
         bool mapped;
         bool minimized;
@@ -136,7 +151,7 @@ class View
         uint32_t pending_edges;
     private:
         Listener< View > map_l, unmap_l, commit_l, destroy_l, move_l, resize_l,
-            maximize_l, fullscreen_l, minimize_l, title_l;
+            maximize_l, fullscreen_l, minimize_l, title_l, deco_mode_l, deco_destroy_l;
     };
 
 class Popup
@@ -181,6 +196,14 @@ class Server : public QObject
         bool installInternalPlatform();
         // once QApplication exists: Qt's event loop drives wlroots
         void attachToQt();
+        // after the event loop, while Qt still runs: the clients go (and
+        // with them the decorations, Qt widgets), then KWin's own windows
+        void shutdown();
+        // KWin's decoration plugin (with Qt's internal platform); then
+        // kde3-shell tells Qt 3 clients not to draw frames of their own
+        void loadDecorations();
+        Decorations* decorations; // NULL: none
+        View* activeView() const;
         void internalMapped( InternalWindow* w );
         void internalUnmapped( InternalWindow* w );
         void setCursorName( const char* name );
@@ -198,6 +221,8 @@ class Server : public QObject
         bool handleShortcut( uint32_t modifiers, xkb_keysym_t sym );
         void focusView( View* v );
         void beginInteractive( View* v, bool move, uint32_t edges );
+        // a press on a title bar: the move begins after the drag distance
+        void pendingMove( View* v );
         void maximize( View* v, bool on );
         void fullscreen( View* v, bool on );
         void minimize( View* v );
@@ -235,6 +260,7 @@ class Server : public QObject
         void newVirtualKeyboard( void* );
         void newToplevel( void* );
         void newPopup( void* );
+        void newToplevelDecoration( void* );
         void cursorMotion( void* );
         void cursorMotionAbsolute( void* );
         void cursorButton( void* );
@@ -269,13 +295,17 @@ class Server : public QObject
         // the interactive move/resize
         enum { GrabNone, GrabMove, GrabResize } grab_mode;
         View* grab_view;
+        View* pending_move_view;
+        double pending_x, pending_y;
         double grab_x, grab_y;
         wlr_box grab_geometry;
         uint32_t grab_edges;
         Listener< Server > new_output_l, new_input_l, new_virtual_keyboard_l,
             new_toplevel_l, new_popup_l, cursor_motion_l, cursor_motion_absolute_l,
             cursor_button_l, cursor_axis_l, cursor_frame_l, request_cursor_l,
-            request_selection_l, request_primary_selection_l;
+            request_selection_l, request_primary_selection_l, new_toplevel_decoration_l;
+        wlr_xdg_decoration_manager_v1* xdg_decoration_mgr;
+        wl_global* kde3_shell;
         wlr_virtual_keyboard_manager_v1* virtual_keyboard_mgr;
     };
 
