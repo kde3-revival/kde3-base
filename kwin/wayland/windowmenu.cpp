@@ -22,6 +22,8 @@ License. See the file "COPYING" for the exact licensing terms.
 namespace KWinWayland
 {
 
+static const int ToDesktopId = 1; // the window operations start at 5000
+
 // KWin's default shortcuts (kwinbindings.cpp), shown in the menu as KWin
 // shows its configured ones
 static QString shortcut( int key )
@@ -30,7 +32,8 @@ static QString shortcut( int key )
     }
 
 WindowMenu::WindowMenu( Server* s )
-    : QObject( NULL, "kwin window menu" ), server( s ), popup( NULL ), advanced( NULL ), view( NULL )
+    : QObject( NULL, "kwin window menu" ), server( s ), popup( NULL ), advanced( NULL ), desktops( NULL ),
+      view( NULL )
     {
     }
 
@@ -56,6 +59,14 @@ void WindowMenu::build()
     advanced->insertItem( SmallIconSet( "window_fullscreen" ), i18n( "&Fullscreen" ), KDecorationDefines::FullScreenOp );
     popup->insertItem( i18n( "Ad&vanced" ), advanced );
 
+    // KWin's "To Desktop" (Workspace::desktopPopupAboutToShow())
+    desktops = new QPopupMenu( popup );
+    desktops->setCheckable( true );
+    desktops->setFont( KGlobalSettings::menuFont());
+    connect( desktops, SIGNAL( activated( int )), SLOT( desktopActivated( int )));
+    connect( desktops, SIGNAL( aboutToShow()), SLOT( desktopsAboutToShow()));
+    popup->insertItem( i18n( "To &Desktop" ), desktops, ToDesktopId );
+
     popup->insertItem( SmallIconSet( "move" ), i18n( "&Move" ) + shortcut( Qt::ALT + Qt::Key_F7 ), KDecorationDefines::MoveOp );
     popup->insertItem( i18n( "Re&size" ) + shortcut( Qt::ALT + Qt::Key_F8 ), KDecorationDefines::ResizeOp );
     popup->insertItem( i18n( "Mi&nimize" ), KDecorationDefines::MinimizeOp );
@@ -80,8 +91,41 @@ void WindowMenu::show( View* v, int x, int y )
     advanced->setItemChecked( KDecorationDefines::KeepAboveOp, v->keepAbove());
     advanced->setItemChecked( KDecorationDefines::KeepBelowOp, v->keepBelow());
     advanced->setItemChecked( KDecorationDefines::FullScreenOp, v->toplevel->current.fullscreen );
+    // as KWin: only with more than one desktop
+    popup->setItemVisible( ToDesktopId, server->numberOfDesktops() > 1 );
     server->log( "WINDOWMENU %d %d,%d", v->id, x, y );
     popup->popup( QPoint( x, y ));
+    }
+
+void WindowMenu::desktopsAboutToShow()
+    {
+    desktops->clear();
+    if( view == NULL )
+        return;
+    desktops->insertItem( i18n( "&All Desktops" ), 0 );
+    desktops->setItemChecked( 0, view->isOnAllDesktops());
+    desktops->insertSeparator( -1 );
+    for( int i = 1; i <= server->numberOfDesktops(); ++i )
+        {
+        QString name( "%1  %2" );
+        if( i < 10 )
+            name.prepend( '&' );
+        int id = desktops->insertItem( name.arg( i ).arg( server->desktopName( i ).replace( '&', "&&" )), i );
+        desktops->setItemChecked( id, !view->isOnAllDesktops() && view->desktop == i );
+        }
+    }
+
+void WindowMenu::desktopActivated( int d )
+    {
+    View* v = view;
+    view = NULL;
+    if( v == NULL )
+        return;
+    server->log( "WINDOWMENU %d desktop %d", v->id, d );
+    if( d == 0 ) // all desktops, or back to the one shown
+        server->setViewDesktop( v, v->isOnAllDesktops() ? server->currentDesktop( server->screenOf( v )) : -1 );
+    else
+        server->setViewDesktop( v, d );
     }
 
 void WindowMenu::forget( View* v )

@@ -45,11 +45,14 @@ class WindowMenu : public QObject
         bool isShown() const;
     private slots:
         void activated( int op );
+        void desktopActivated( int desktop );
+        void desktopsAboutToShow();
     private:
         void build();
         Server* server;
         QPopupMenu* popup;
         QPopupMenu* advanced;
+        QPopupMenu* desktops;
         View* view;
     };
 

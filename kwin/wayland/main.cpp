@@ -93,6 +93,7 @@ int main( int argc, char* argv[] )
     // KGlobal (kwinrc, the icon loader, the plugins' library loader)
     KInstance instance( "kwin" );
     server.attachToQt();
+    server.loadDesktopSettings();
     server.loadDecorations();
     if( gui && getenv( "KWIN_WAYLAND_TEST_INTERNAL" ))
         ( new KWinWayland::InternalTest( &server ))->show();

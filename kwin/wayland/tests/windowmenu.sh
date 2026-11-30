@@ -56,8 +56,9 @@ check "the client got none of the menu's keys" "! grep -q 'Escape' '$OUT/wltest1
 c click $((X + 140)) $((Y - 14)) right
 M=$(grep 'KWL: INTERNAL MAP [0-9]* popup ' "$OUT/kwl.log" | tail -1 | awk '{print $6, $7}' | tr ',x' '  ')
 set -- $M
-# items: Advanced, Move, Resize, Minimize, Maximize, -, Close (a fifth of the height each, roughly)
-c click $(( $1 + 40 )) $(( $2 + 4 + 4 * 25 + 12 ))
+# items (KWin's order): Advanced, To Desktop (more than one desktop), Move,
+# Resize, Minimize, Maximize, -, Close; about 26 px each
+c click $(( $1 + 40 )) $(( $2 + 4 + 5 * 26 + 12 ))
 check "Maximize from the menu (mouse)" "waitfor '$OUT/kwl.log' 'KWL: MAXIMIZE 1 1'"
 c key alt+F3
 check "Alt+F3 opens the menu" "waitfor '$OUT/kwl.log' 'KWL: WINDOWMENU 1 0,25'"

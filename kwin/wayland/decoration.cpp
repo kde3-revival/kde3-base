@@ -207,7 +207,7 @@ bool DecoBridge::providesContextHelp() const
 
 int DecoBridge::desktop() const
     {
-    return 1; // stage F2: virtual desktops
+    return d->view->desktop; // -1: NET::OnAllDesktops
     }
 
 bool DecoBridge::isModal() const
@@ -353,6 +353,10 @@ void DecoBridge::performWindowOperation( WindowOperation op )
         case KeepAboveOp:
             server->setKeepAbove( d->view, !d->view->keepAbove());
             break;
+        case OnAllDesktopsOp:
+            server->setViewDesktop( d->view, d->view->isOnAllDesktops()
+                ? server->currentDesktop( server->screenOf( d->view )) : -1 );
+            break;
         case KeepBelowOp:
             server->setKeepBelow( d->view, !d->view->keepBelow());
             break;
@@ -422,8 +426,9 @@ void DecoBridge::showContextHelp()
     {
     }
 
-void DecoBridge::setDesktop( int )
+void DecoBridge::setDesktop( int desktop )
     {
+    d->view->server->setViewDesktop( d->view, desktop );
     }
 
 void DecoBridge::titlebarDblClickOperation()
@@ -461,7 +466,7 @@ void DecoBridge::setKeepBelow( bool on )
 
 int DecoBridge::currentDesktop() const
     {
-    return 1;
+    return d->view->server->currentDesktop( d->view->server->screenOf( d->view ));
     }
 
 QWidget* DecoBridge::initialParentWidget() const

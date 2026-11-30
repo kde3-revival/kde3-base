@@ -40,6 +40,7 @@ License. See the file "COPYING" for the exact licensing terms.
 #include <qcstring.h>
 
 #include "wlr.h"
+#include "screendesktops.h"
 
 class QSocketNotifier;
 
@@ -156,6 +157,9 @@ class View
         void sendGeometry();
         // the application asked for its frame at x, y
         void requestPosition( int x, int y );
+        // the virtual desktop, 1..n, -1: all desktops (NET::OnAllDesktops)
+        int desktop;
+        bool isOnAllDesktops() const { return desktop == -1; }
         bool keepAbove() const { return keep_above; }
         bool keepBelow() const { return keep_below; }
         bool keep_above, keep_below; // the layer (KWin: Above/Below others)
@@ -248,6 +252,25 @@ class Server : public QObject
         void setKeepBelow( View* v, bool on );
         // KWin's window operations menu for v at x, y
         void showWindowMenu( View* v, int x, int y );
+        // virtual desktops, KWin's ScreenDesktops: every output shows one of
+        // the desktops 1..n (all the same one unless kwinrc [Desktops]
+        // PerMonitor, the default); a window is visible when its desktop is
+        // the one of the output that shows most of it
+        int numberOfDesktops() const { return desktops.desktopCount(); }
+        QString desktopName( int d ) const;
+        int outputIndex( wlr_output* o ) const; // in KWin's numbering (the first first), -1
+        int screenOf( View* v ) const; // the output showing most of it
+        int pointerScreen() const;
+        int currentDesktop( int screen ) const { return desktops.current( screen ); }
+        bool isOnShownDesktop( View* v ) const;
+        void setCurrentDesktop( int screen, int desktop );
+        void setViewDesktop( View* v, int desktop ); // -1: all desktops
+        // v moved from the output with that index: a shown window takes the
+        // desktop of its new output (KWin's clientScreenChanged)
+        void viewScreenChanged( View* v, int from );
+        void updateVisibility( View* v );
+        // kwinrc [Desktops]: the number, PerMonitor, the names
+        void loadDesktopSettings();
         // KWin's TabBox (Alt+Tab): the windows in the order of the focus
         // chain; true if the key was the TabBox's (all keys while it is up)
         bool tabBoxKey( xkb_keysym_t sym, bool pressed );
@@ -285,6 +308,10 @@ class Server : public QObject
         wlr_scene_tree* above_tree; // keep above others
         WindowMenu* window_menu;
         QPtrList< View > focus_chain; // the most recently active first (KWin's)
+        KWinInternal::ScreenDesktops desktops; // KWin's, free of X11
+        QStringList desktop_names;
+        void updateOutputIds();
+        View* nextShown( int screen, View* except );
         WlTabBox* tabbox; // NULL: without Qt's internal platform, no list shown
         bool tabbox_active;
         QPtrList< View > tabbox_list;
@@ -349,6 +376,7 @@ class Server : public QObject
         View* grab_view;
         View* pending_move_view;
         bool grab_by_click; // a move/resize from the menu: no button held
+        int grab_screen; // the output it was on when the move began
         InternalWindow* keyboard_internal; // has our keyboard focus
         double pending_x, pending_y;
         double grab_x, grab_y;

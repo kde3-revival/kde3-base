@@ -41,6 +41,7 @@ kde3_add_executable(kwin_wayland
     decoration.cpp
     windowmenu.cpp
     wltabbox.cpp
+    ../screendesktops.cpp
     ${_kwl_protocol_headers}
     ${_kwl_kde3_shell_c}
   MOC

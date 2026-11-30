@@ -16,6 +16,9 @@ License. See the file "COPYING" for the exact licensing terms.
 #include "kde3-shell-v1-protocol.h"
 
 #include <qapplication.h>
+#include <kconfig.h>
+#include <kglobal.h>
+#include <klocale.h>
 #include <qeventloop.h>
 #include <qimage.h>
 #include <qsocketnotifier.h>
@@ -98,7 +101,7 @@ void Output::destroy( void* )
 View::View( Server* s, wlr_xdg_toplevel* t )
     : id( 0 ), server( s ), toplevel( t ), frame( 0 ), tree( 0 ), xdg_decoration( 0 ), ssd( false ),
       decoration( 0 ), maximized( false ), last_w( 0 ), last_h( 0 ), k3( 0 ), k3_has_position( false ),
-      k3_x( 0 ), k3_y( 0 ), k3_type( 0 ), k3_states( 0 ), keep_above( false ), keep_below( false ),
+      k3_x( 0 ), k3_y( 0 ), k3_type( 0 ), k3_states( 0 ), desktop( 1 ), keep_above( false ), keep_below( false ),
       x( 0 ), y( 0 ), mapped( false ),
       minimized( false ), has_restore( false ), pending_move_x( 0 ), pending_move_y( 0 ),
       pending_edges( 0 )
@@ -179,7 +182,10 @@ void View::sendStates()
     {
     if( k3 == NULL )
         return;
-    uint32_t s = k3_states & ~( KDE3_TOPLEVEL_V1_STATE_KEEP_ABOVE | KDE3_TOPLEVEL_V1_STATE_KEEP_BELOW );
+    uint32_t s = k3_states & ~( KDE3_TOPLEVEL_V1_STATE_KEEP_ABOVE | KDE3_TOPLEVEL_V1_STATE_KEEP_BELOW
+        | KDE3_TOPLEVEL_V1_STATE_STICKY );
+    if( isOnAllDesktops())
+        s |= KDE3_TOPLEVEL_V1_STATE_STICKY;
     if( keep_above )
         s |= KDE3_TOPLEVEL_V1_STATE_KEEP_ABOVE;
     if( keep_below )
@@ -197,8 +203,10 @@ void View::requestPosition( int fx, int fy )
     int l, t, r, b;
     frameExtents( l, t, r, b );
     const wlr_box& g = toplevel->base->geometry;
+    int from = server->screenOf( this );
     setPosition( fx + l - g.x, fy + t - g.y );
     server->log( "MOVED %d %d,%d (application)", id, fx, fy );
+    server->viewScreenChanged( this, from );
     }
 
 void View::setGeometry( const wlr_box& b )
@@ -898,11 +906,164 @@ void Server::outputAdded( wlr_output* o )
     wlr_scene_output_layout_add_output( scene_layout, lo, out->scene_output );
     out->updateBackground();
     log( "OUTPUT %s %dx%d", o->name, o->width, o->height );
+    updateOutputIds();
     }
 
 void Server::outputDestroyed( Output* o )
     {
     outputs.remove( o ); // deletes it
+    updateOutputIds();
+    }
+
+// KWin's monitor identities (EDID: make, model, serial), else the name
+static QString outputId( wlr_output* o )
+    {
+    if( o->serial != NULL && *o->serial )
+        return QString( "%1 %2 %3" ).arg( o->make ? o->make : "" ).arg( o->model ? o->model : "" ).arg( o->serial );
+    return QString::fromLatin1( o->name );
+    }
+
+void Server::updateOutputIds()
+    {
+    QStringList ids, lost, added;
+    for( QPtrListIterator< Output > it( outputs ); it.current(); ++it )
+        ids.append( outputId( it.current()->output ));
+    desktops.setOutputs( ids, &lost, &added );
+    for( QPtrListIterator< View > it( views ); it.current(); ++it )
+        updateVisibility( it.current());
+    }
+
+void Server::loadDesktopSettings()
+    {
+    KConfig* c = KGlobal::config();
+    KConfigGroupSaver saver( c, "Desktops" );
+    int n = QMAX( 1, QMIN( 20, c->readNumEntry( "Number", 4 )));
+    desktops.setDesktopCount( n );
+    desktops.setIndependent( c->readBoolEntry( "PerMonitor", true ));
+    desktop_names.clear();
+    for( int i = 1; i <= n; ++i )
+        desktop_names.append( c->readEntry( QString( "Name_%1" ).arg( i ), i18n( "Desktop %1" ).arg( i )));
+    updateOutputIds();
+    log( "DESKTOPS %d%s", n, desktops.independent() ? " per monitor" : "" );
+    }
+
+QString Server::desktopName( int d ) const
+    {
+    return d >= 1 && d <= int( desktop_names.count()) ? desktop_names[ d - 1 ] : QString::number( d );
+    }
+
+int Server::outputIndex( wlr_output* o ) const
+    {
+    int i = 0;
+    for( QPtrListIterator< Output > it( outputs ); it.current(); ++it, ++i )
+        if( it.current()->output == o )
+            return i;
+    return -1;
+    }
+
+int Server::screenOf( View* v ) const
+    {
+    wlr_box g = v->geometry();
+    wlr_output* o = wlr_output_layout_output_at( output_layout, g.x + g.width / 2.0, g.y + g.height / 2.0 );
+    if( o == NULL )
+        o = wlr_output_layout_output_at( output_layout, g.x, g.y );
+    int i = o != NULL ? outputIndex( o ) : -1;
+    return i >= 0 ? i : desktops.active();
+    }
+
+int Server::pointerScreen() const
+    {
+    wlr_output* o = wlr_output_layout_output_at( output_layout, cursor->x, cursor->y );
+    int i = o != NULL ? outputIndex( o ) : -1;
+    return i >= 0 ? i : desktops.active();
+    }
+
+bool Server::isOnShownDesktop( View* v ) const
+    {
+    if( v->isOnAllDesktops())
+        return true;
+    if( !desktops.independent() || desktops.outputCount() < 2 )
+        return v->desktop == desktops.activeDesktop();
+    return v->desktop == desktops.current( screenOf( v ));
+    }
+
+void Server::updateVisibility( View* v )
+    {
+    if( !v->mapped )
+        return;
+    bool show = !v->minimized && isOnShownDesktop( v );
+    if( show != v->frame->node.enabled )
+        log( "VISIBLE %d %d", v->id, show ? 1 : 0 );
+    wlr_scene_node_set_enabled( &v->frame->node, show );
+    }
+
+// a window gone from view: the most recent one shown on that output gets
+// the focus (KWin: activateNextClient)
+View* Server::nextShown( int screen, View* except )
+    {
+    for( QPtrListIterator< View > it( focus_chain ); it.current(); ++it )
+        {
+        View* v = it.current();
+        if( v != except && v->mapped && !v->minimized && isOnShownDesktop( v )
+            && ( screenOf( v ) == screen || !desktops.independent()))
+            return v;
+        }
+    return NULL;
+    }
+
+void Server::setCurrentDesktop( int screen, int d )
+    {
+    if( d < 1 || d > numberOfDesktops())
+        return;
+    if( !desktops.independent() || desktops.outputCount() < 2 )
+        screen = desktops.active();
+    desktops.setActive( screen );
+    if( !desktops.setCurrent( screen, d ))
+        return;
+    for( QPtrListIterator< View > it( views ); it.current(); ++it )
+        updateVisibility( it.current());
+    log( "DESKTOP %d %d", screen, d );
+    View* active = activeView();
+    if( active == NULL || !isOnShownDesktop( active ) || ( desktops.independent() && screenOf( active ) != screen ))
+        {
+        View* next = nextShown( screen, NULL );
+        if( next != NULL )
+            focusView( next );
+        else if( active != NULL && !isOnShownDesktop( active ))
+            focusView( NULL );
+        }
+    }
+
+void Server::setViewDesktop( View* v, int d )
+    {
+    if( d != -1 && ( d < 1 || d > numberOfDesktops()))
+        return;
+    if( v->desktop == d )
+        return;
+    v->desktop = d;
+    updateVisibility( v );
+    if( v->decoration != NULL )
+        v->decoration->deco->desktopChange();
+    v->sendStates();
+    log( "WINDOWDESKTOP %d %d", v->id, d );
+    if( v == activeView() && !isOnShownDesktop( v ))
+        {
+        View* next = nextShown( screenOf( v ), v );
+        focusView( next );
+        }
+    }
+
+void Server::viewScreenChanged( View* v, int from )
+    {
+    int to = screenOf( v );
+    if( !desktops.independent() || from == to || from < 0 )
+        return;
+    if( v == activeView())
+        desktops.setActive( to );
+    if( !v->isOnAllDesktops() && v->desktop == desktops.current( from ) && v->desktop != desktops.current( to ))
+        setViewDesktop( v, desktops.current( to ));
+    else
+        updateVisibility( v );
     }
 
 void Server::newInput( void* data )
@@ -1143,8 +1304,10 @@ void Server::tabBoxStart( bool forward )
     // TabBox::createClientList(): the focus chain, the shown windows
     // (minimized ones too; desktops come with the rest of F2)
     tabbox_list.clear();
+    // (with desktops: the windows on the desktops shown, as KWin's "shown
+    // on their monitors")
     for( QPtrListIterator< View > it( focus_chain ); it.current(); ++it )
-        if( it.current()->mapped )
+        if( it.current()->mapped && isOnShownDesktop( it.current()))
             tabbox_list.append( it.current());
     if( tabbox_list.isEmpty())
         return;
@@ -1199,11 +1362,12 @@ void Server::tabBoxChoose( View* v )
     tabBoxEnd();
     if( v == NULL || !v->mapped )
         return;
+    // KWin shows the window's desktop on its output and the window again
+    if( !isOnShownDesktop( v ))
+        setCurrentDesktop( screenOf( v ), v->desktop );
     if( v->minimized )
-        {
         v->minimized = false;
-        wlr_scene_node_set_enabled( &v->frame->node, true );
-        }
+    updateVisibility( v );
     log( "TABBOX CHOOSE %d", v->id );
     focusView( v );
     }
@@ -1266,7 +1430,11 @@ void Server::viewMapped( View* v )
         setKeepBelow( v, true );
     if( v->x == 0 && v->y == 0 )
         place( v );
+    // a new window goes to the desktop its output shows (KWin), or to all
+    v->desktop = ( v->k3_states & KDE3_TOPLEVEL_V1_STATE_STICKY ) ? -1 : desktops.current( screenOf( v ));
+    updateVisibility( v );
     v->sendGeometry();
+    v->sendStates();
     wlr_scene_node_set_enabled( &v->frame->node, true );
     wlr_box g = v->geometry();
     log( "MAP %d %d,%d %dx%d app_id=%s title=%s", v->id, g.x, g.y, g.width, g.height,
@@ -1363,6 +1531,8 @@ void Server::focusView( View* v )
         if( v->decoration != NULL )
             v->decoration->deco->activeChange();
         }
+    // the monitor the user works on (KWin's active screen)
+    desktops.setActive( screenOf( v ));
     // KWin's focus chain: the most recently active first
     focus_chain.removeRef( v );
     focus_chain.prepend( v );
@@ -1385,6 +1555,33 @@ bool Server::handleShortcut( uint32_t modifiers, xkb_keysym_t sym )
         {
         if( session != NULL )
             wlr_session_change_vt( session, sym - XKB_KEY_XF86Switch_VT_1 + 1 );
+        return true;
+        }
+    // virtual desktops (KWin's defaults for keyboards with and without the
+    // Win key: Ctrl+F1.., Win+F1.. switch, Win+Alt+F1.. send the active
+    // window, Win+Tab walks through the desktops)
+    const uint32_t logo = WLR_MODIFIER_LOGO, shift = WLR_MODIFIER_SHIFT;
+    uint32_t m = modifiers & ( ctrl | alt | logo | shift );
+    if( sym >= XKB_KEY_F1 && sym <= XKB_KEY_F12 )
+        {
+        int n = sym - XKB_KEY_F1 + 1;
+        if(( m == ctrl || m == logo ) && n <= numberOfDesktops())
+            {
+            setCurrentDesktop( pointerScreen(), n );
+            return true;
+            }
+        if( m == ( logo | alt ) && n <= numberOfDesktops())
+            {
+            if( activeView() != NULL )
+                setViewDesktop( activeView(), n );
+            return true;
+            }
+        }
+    if(( m == logo || m == ( logo | shift )) && ( sym == XKB_KEY_Tab || sym == XKB_KEY_ISO_Left_Tab ))
+        {
+        int screen = pointerScreen(), n = numberOfDesktops(), d = currentDesktop( screen );
+        bool back = m & shift;
+        setCurrentDesktop( screen, back ? ( d + n - 2 ) % n + 1 : d % n + 1 );
         return true;
         }
     if(( modifiers & ( ctrl | alt | WLR_MODIFIER_LOGO )) != alt )
@@ -1539,6 +1736,7 @@ void Server::beginInteractive( View* v, bool move, uint32_t edges )
     if( internals != NULL )
         internals->releasePointer(); // a drag on a decoration
     grab_view = v;
+    grab_screen = screenOf( v );
     grab_mode = move ? GrabMove : GrabResize;
     grab_geometry = v->geometry();
     grab_x = cursor->x;
@@ -1650,6 +1848,7 @@ void Server::endInteractive( bool cancel )
     if( grab_mode == GrabNone )
         return;
     View* v = grab_view;
+    int from = grab_screen;
     bool resize = grab_mode == GrabResize;
     grab_mode = GrabNone;
     grab_view = NULL;
@@ -1663,6 +1862,7 @@ void Server::endInteractive( bool cancel )
             wlr_xdg_toplevel_set_resizing( v->toplevel, false );
         wlr_box g = cancel ? grab_geometry : v->geometry();
         log( "GEOM %d %d,%d %dx%d", v->id, g.x, g.y, g.width, g.height );
+        viewScreenChanged( v, from );
         }
     processMotion( now());
     }
