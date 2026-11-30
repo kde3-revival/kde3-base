@@ -40,12 +40,14 @@ kde3_add_executable(kwin_wayland
     internaltest.cpp
     decoration.cpp
     windowmenu.cpp
+    wltabbox.cpp
     ${_kwl_protocol_headers}
     ${_kwl_kde3_shell_c}
   MOC
     server.h
     internaltest.h
     windowmenu.h
+    wltabbox.h
   LINK
     KDE3::kdeui
     kdecorations

@@ -12,6 +12,7 @@ License. See the file "COPYING" for the exact licensing terms.
 #include "internal.h"
 #include "decoration.h"
 #include "windowmenu.h"
+#include "wltabbox.h"
 #include "kde3-shell-v1-protocol.h"
 
 #include <qapplication.h>
@@ -465,9 +466,10 @@ void Keyboard::key( void* data )
     int nsyms = xkb_state_key_get_syms( keyboard->xkb_state, keycode, &syms );
     uint32_t mods = wlr_keyboard_get_modifiers( keyboard );
     bool pressed = event->state == WL_KEYBOARD_KEY_STATE_PRESSED;
-    // a move or resize from the window menu holds the keyboard
+    // a move or resize from the window menu holds the keyboard, and so
+    // does the TabBox while it is up
     for( int i = 0; i < nsyms; ++i )
-        if( server->interactiveKey( syms[ i ], pressed ))
+        if( server->interactiveKey( syms[ i ], pressed ) || server->tabBoxKey( syms[ i ], pressed ))
             return;
     // a menu of KWin's has the keyboard while it is open (X11: KWin's grab);
     // the client keeps its focus, it only gets no keys meanwhile
@@ -509,6 +511,9 @@ Server::Server()
     pending_x = pending_y = 0;
     grab_by_click = false;
     keyboard_internal = NULL;
+    tabbox = NULL;
+    tabbox_active = false;
+    tabbox_current = NULL;
     below_tree = above_tree = NULL;
     window_menu = NULL;
     internals = NULL;
@@ -522,8 +527,10 @@ Server::Server()
 
 void Server::shutdown()
     {
-    delete window_menu; // a Qt widget: while Qt runs
+    delete window_menu; // Qt widgets: while Qt runs
     window_menu = NULL;
+    delete tabbox;
+    tabbox = NULL;
     if( display != NULL )
         wl_display_destroy_clients( display );
     delete decorations;
@@ -1126,6 +1133,122 @@ bool Server::interactiveKey( xkb_keysym_t sym, bool pressed )
     return true; // the client gets no keys meanwhile
     }
 
+void Server::tabBoxStart( bool forward )
+    {
+    if( tabbox_active )
+        {
+        tabBoxStep( forward );
+        return;
+        }
+    // TabBox::createClientList(): the focus chain, the shown windows
+    // (minimized ones too; desktops come with the rest of F2)
+    tabbox_list.clear();
+    for( QPtrListIterator< View > it( focus_chain ); it.current(); ++it )
+        if( it.current()->mapped )
+            tabbox_list.append( it.current());
+    if( tabbox_list.isEmpty())
+        return;
+    tabbox_active = true;
+    // KWin starts at the next window (the active one is the first)
+    tabbox_current = tabbox_list.getFirst();
+    bool stepped = false;
+    if( tabbox_current == activeView() || forward == false )
+        {
+        tabbox_current = NULL;
+        tabBoxStep( forward );
+        stepped = true;
+        }
+    if( internals != NULL )
+        {
+        if( tabbox == NULL )
+            tabbox = new WlTabBox( this );
+        wlr_box a = outputArea( NULL );
+        tabbox->showList( tabbox_list, tabbox_current, QRect( a.x, a.y, a.width, a.height ));
+        }
+    if( !stepped ) // tabBoxStep() said it
+        log( "TABBOX %d", tabbox_current != NULL ? tabbox_current->id : 0 );
+    }
+
+void Server::tabBoxStep( bool forward )
+    {
+    if( tabbox_list.isEmpty())
+        return;
+    int i = tabbox_current != NULL ? tabbox_list.findRef( tabbox_current ) : -1;
+    int n = tabbox_list.count();
+    if( i < 0 )
+        i = forward ? 1 % n : n - 1;
+    else
+        i = forward ? ( i + 1 ) % n : ( i + n - 1 ) % n;
+    tabbox_current = tabbox_list.at( i );
+    if( tabbox != NULL )
+        tabbox->setCurrent( tabbox_current );
+    log( "TABBOX %d", tabbox_current->id );
+    }
+
+void Server::tabBoxEnd()
+    {
+    tabbox_active = false;
+    tabbox_list.clear();
+    tabbox_current = NULL;
+    if( tabbox != NULL )
+        tabbox->hide();
+    }
+
+void Server::tabBoxChoose( View* v )
+    {
+    tabBoxEnd();
+    if( v == NULL || !v->mapped )
+        return;
+    if( v->minimized )
+        {
+        v->minimized = false;
+        wlr_scene_node_set_enabled( &v->frame->node, true );
+        }
+    log( "TABBOX CHOOSE %d", v->id );
+    focusView( v );
+    }
+
+bool Server::tabBoxKey( xkb_keysym_t sym, bool pressed )
+    {
+    if( !tabbox_active )
+        return false;
+    if( !pressed )
+        {
+        // letting the modifier go chooses the window (KWin)
+        if( sym == XKB_KEY_Alt_L || sym == XKB_KEY_Alt_R || sym == XKB_KEY_Meta_L || sym == XKB_KEY_Meta_R )
+            tabBoxChoose( tabbox_current );
+        return true;
+        }
+    switch( sym )
+        {
+        case XKB_KEY_Tab:
+        case XKB_KEY_Right:
+        case XKB_KEY_Down:
+            {
+            wlr_keyboard* k = wlr_seat_get_keyboard( seat );
+            bool shift = k != NULL && ( wlr_keyboard_get_modifiers( k ) & WLR_MODIFIER_SHIFT );
+            tabBoxStep( !( sym == XKB_KEY_Tab && shift ));
+            break;
+            }
+        case XKB_KEY_ISO_Left_Tab:
+        case XKB_KEY_Left:
+        case XKB_KEY_Up:
+            tabBoxStep( false );
+            break;
+        case XKB_KEY_Return:
+        case XKB_KEY_KP_Enter:
+            tabBoxChoose( tabbox_current );
+            break;
+        case XKB_KEY_Escape:
+            log( "TABBOX CANCEL" );
+            tabBoxEnd();
+            break;
+        default:
+            break;
+        }
+    return true;
+    }
+
 bool Server::isGrabbed( View* v ) const
     {
     return grab_mode != GrabNone && grab_view == v;
@@ -1153,6 +1276,11 @@ void Server::viewMapped( View* v )
 
 void Server::viewUnmapped( View* v )
     {
+    tabbox_list.removeRef( v );
+    if( tabbox != NULL )
+        tabbox->forget( v );
+    if( tabbox_current == v )
+        tabbox_current = tabbox_list.getFirst();
     if( window_menu != NULL )
         window_menu->forget( v );
     if( pending_move_view == v )
@@ -1183,6 +1311,12 @@ void Server::viewUnmapped( View* v )
 
 void Server::viewDestroyed( View* v )
     {
+    focus_chain.removeRef( v );
+    tabbox_list.removeRef( v );
+    if( tabbox != NULL )
+        tabbox->forget( v );
+    if( tabbox_current == v )
+        tabbox_current = tabbox_list.getFirst();
     if( window_menu != NULL )
         window_menu->forget( v );
     if( pending_move_view == v )
@@ -1229,28 +1363,13 @@ void Server::focusView( View* v )
         if( v->decoration != NULL )
             v->decoration->deco->activeChange();
         }
+    // KWin's focus chain: the most recently active first
+    focus_chain.removeRef( v );
+    focus_chain.prepend( v );
     // raise
     views.removeRef( v );
     views.prepend( v );
     wlr_scene_node_raise_to_top( &v->frame->node );
-    }
-
-void Server::cycleFocus()
-    {
-    // Alt+Tab, F0: the window at the bottom of the stack comes to the top
-    // (minimized ones too); KWin's TabBox with stage F2
-    View* last = NULL;
-    for( QPtrListIterator< View > it( views ); it.current(); ++it )
-        if( it.current()->mapped )
-            last = it.current();
-    if( last == NULL || last == views.getFirst())
-        return;
-    if( last->minimized )
-        {
-        last->minimized = false;
-        wlr_scene_node_set_enabled( &last->frame->node, true );
-        }
-    focusView( last );
     }
 
 bool Server::handleShortcut( uint32_t modifiers, xkb_keysym_t sym )
@@ -1272,7 +1391,8 @@ bool Server::handleShortcut( uint32_t modifiers, xkb_keysym_t sym )
         return false;
     if( sym == XKB_KEY_Tab || sym == XKB_KEY_ISO_Left_Tab )
         {
-        cycleFocus();
+        // KWin: Alt+Tab walks through the windows, Alt+Shift+Tab backwards
+        tabBoxStart( sym == XKB_KEY_Tab && !( modifiers & WLR_MODIFIER_SHIFT ));
         return true;
         }
     View* active = activeView();
@@ -1740,9 +1860,12 @@ void Server::minimize( View* v )
         return;
     v->minimized = true;
     wlr_scene_node_set_enabled( &v->frame->node, false );
-    // to the bottom of the stack: Alt+Tab brings it back
+    // to the bottom of the stack and the end of the focus chain (KWin:
+    // FocusChainMakeLast): Alt+Tab brings it back
     views.removeRef( v );
     views.append( v );
+    focus_chain.removeRef( v );
+    focus_chain.append( v );
     log( "MINIMIZE %d", v->id );
     View* next = NULL;
     for( QPtrListIterator< View > it( views ); it.current(); ++it )

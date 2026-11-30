@@ -52,6 +52,7 @@ class InternalWindow;
 class Decoration;
 class Decorations;
 class WindowMenu;
+class WlTabBox;
 
 // a wl_listener calling a member function of its owner
 template< class T >
@@ -247,6 +248,11 @@ class Server : public QObject
         void setKeepBelow( View* v, bool on );
         // KWin's window operations menu for v at x, y
         void showWindowMenu( View* v, int x, int y );
+        // KWin's TabBox (Alt+Tab): the windows in the order of the focus
+        // chain; true if the key was the TabBox's (all keys while it is up)
+        bool tabBoxKey( xkb_keysym_t sym, bool pressed );
+        // an entry was chosen (Alt let go, Return, a click)
+        void tabBoxChoose( View* v );
         // the keys go to one of KWin's own windows (a menu): NULL if not
         InternalWindow* keyboardTarget() const;
         // a key while the compositor holds the keyboard (a move from the
@@ -278,6 +284,14 @@ class Server : public QObject
         wlr_scene_tree* windows_tree;
         wlr_scene_tree* above_tree; // keep above others
         WindowMenu* window_menu;
+        QPtrList< View > focus_chain; // the most recently active first (KWin's)
+        WlTabBox* tabbox; // NULL: without Qt's internal platform, no list shown
+        bool tabbox_active;
+        QPtrList< View > tabbox_list;
+        View* tabbox_current;
+        void tabBoxStart( bool forward );
+        void tabBoxStep( bool forward );
+        void tabBoxEnd();
         wlr_scene_output_layout* scene_layout;
         wlr_output_layout* output_layout;
         wlr_xdg_shell* xdg_shell;
@@ -315,7 +329,6 @@ class Server : public QObject
         View* viewAt( double lx, double ly, wlr_surface** surface, double* sx, double* sy,
                       InternalWindow** internal = NULL );
         void updateCapabilities();
-        void cycleFocus();
         void place( View* v );
         // the test driver (KWIN_WAYLAND_CONTROL)
         void runCommand( const QCString& line );
