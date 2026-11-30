@@ -32,6 +32,7 @@ License. See the file "COPYING" for the exact licensing terms.
 #include <unistd.h>
 
 #include "server.h"
+#include "internaltest.h"
 
 static void reapChildren( int )
     {
@@ -79,12 +80,17 @@ int main( int argc, char* argv[] )
     signal( SIGPIPE, SIG_IGN );
     signal( SIGCHLD, reapChildren );
 
-    // no window system for Qt here: the compositor is the window system
-    // (KWin's own windows come with the "internal" Qt platform, stage F1)
-    QApplication app( argc, argv, false );
+    // wlroots first: Qt's internal platform wants the layout's size
     KWinWayland::Server server;
     if( !server.start())
         return 1;
+    // KWin's own windows (decorations, menus) need Qt's internal platform;
+    // without it Qt runs without a window system
+    bool gui = !getenv( "KWIN_WAYLAND_NO_INTERNAL" ) && server.installInternalPlatform();
+    QApplication app( argc, argv, gui );
+    server.attachToQt();
+    if( gui && getenv( "KWIN_WAYLAND_TEST_INTERNAL" ))
+        ( new KWinWayland::InternalTest( &server ))->show();
     for( QStringList::ConstIterator it = commands.begin(); it != commands.end(); ++it )
         runCommand(( *it ).local8Bit());
     return app.exec();

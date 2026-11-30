@@ -9,6 +9,7 @@ License. See the file "COPYING" for the exact licensing terms.
 ******************************************************************/
 
 #include "server.h"
+#include "internal.h"
 
 #include <qapplication.h>
 #include <qeventloop.h>
@@ -357,6 +358,7 @@ Server::Server()
       control_fd( -1 ), next_id( 1 ), grab_mode( GrabNone ), grab_view( 0 ), grab_x( 0 ),
       grab_y( 0 ), grab_edges( 0 ), virtual_keyboard_mgr( 0 )
     {
+    internals = NULL;
     memset( &grab_geometry, 0, sizeof( grab_geometry ));
     outputs.setAutoDelete( true );
     keyboards.setAutoDelete( false );
@@ -380,6 +382,8 @@ Server::~Server()
     request_cursor_l.disconnect();
     request_selection_l.disconnect();
     request_primary_selection_l.disconnect();
+    delete internals;
+    internals = NULL;
     keyboards.setAutoDelete( true );
     keyboards.clear();
     if( virtual_keyboard != NULL )
@@ -503,7 +507,33 @@ bool Server::start()
         return false;
         }
     setenv( "WAYLAND_DISPLAY", socket, true );
+    // the outputs of the backend are there now: Qt can learn the layout
+    wl_event_loop_dispatch( loop, 0 );
+    return true;
+    }
 
+bool Server::installInternalPlatform()
+    {
+    if( !InternalWindows::available())
+        {
+        log( "NOTE Qt has no internal platform: no decorations, no own windows" );
+        return false;
+        }
+    wlr_box box;
+    wlr_output_layout_get_box( output_layout, NULL, &box );
+    internals = new InternalWindows( this );
+    if( !internals->install( box.x + box.width, box.y + box.height ))
+        {
+        delete internals;
+        internals = NULL;
+        return false;
+        }
+    return true;
+    }
+
+void Server::attachToQt()
+    {
+    wl_event_loop* loop = wl_display_get_event_loop( display );
     // Qt's event loop drives wlroots' (see server.h)
     notifier = new QSocketNotifier( wl_event_loop_get_fd( loop ), QSocketNotifier::Read, this );
     connect( notifier, SIGNAL( activated( int )), SLOT( dispatch()));
@@ -529,7 +559,6 @@ bool Server::start()
             }
         }
     log( "STARTED %s", socket );
-    return true;
     }
 
 void Server::dispatch()
@@ -810,11 +839,25 @@ bool Server::handleShortcut( uint32_t modifiers, xkb_keysym_t sym )
     return false;
     }
 
-View* Server::viewAt( double lx, double ly, wlr_surface** surface, double* sx, double* sy )
+View* Server::viewAt( double lx, double ly, wlr_surface** surface, double* sx, double* sy,
+                      InternalWindow** internal )
     {
+    if( internal != NULL )
+        *internal = NULL;
+    *surface = NULL;
     wlr_scene_node* node = wlr_scene_node_at( &scene->tree.node, lx, ly, sx, sy );
     if( node == NULL || node->type != WLR_SCENE_NODE_BUFFER )
         return NULL;
+    if( internals != NULL )
+        {
+        InternalWindow* w = internals->fromNode( node );
+        if( w != NULL )
+            {
+            if( internal != NULL )
+                *internal = w;
+            return NULL;
+            }
+        }
     wlr_scene_buffer* buffer = wlr_scene_buffer_from_node( node );
     wlr_scene_surface* scene_surface = wlr_scene_surface_try_from_buffer( buffer );
     if( scene_surface == NULL )
@@ -825,6 +868,25 @@ View* Server::viewAt( double lx, double ly, wlr_surface** surface, double* sx, d
     while( tree != NULL && tree->node.data == NULL )
         tree = tree->node.parent;
     return tree != NULL ? static_cast< View* >( tree->node.data ) : NULL;
+    }
+
+void Server::internalMapped( InternalWindow* )
+    {
+    // a grabbing popup takes the pointer at once (Qt's menus)
+    processMotion( now());
+    }
+
+void Server::internalUnmapped( InternalWindow* )
+    {
+    processMotion( now());
+    }
+
+void Server::setCursorName( const char* name )
+    {
+    if( name == NULL )
+        wlr_cursor_unset_image( cursor );
+    else
+        wlr_cursor_set_xcursor( cursor, cursor_mgr, name );
     }
 
 void Server::beginInteractive( View* v, bool move, uint32_t edges )
@@ -874,7 +936,24 @@ void Server::processMotion( uint32_t time )
         }
     double sx = 0, sy = 0;
     wlr_surface* surface = NULL;
-    View* v = viewAt( cursor->x, cursor->y, &surface, &sx, &sy );
+    InternalWindow* internal = NULL;
+    View* v = viewAt( cursor->x, cursor->y, &surface, &sx, &sy, &internal );
+    if( internals != NULL )
+        {
+        // a menu of ours takes all the pointer input while it is open
+        InternalWindow* popup = internals->grabbingPopup();
+        if( popup != NULL )
+            internal = popup;
+        InternalWindow* before = internals->pointerWindow();
+        internals->pointerMotion( internal, cursor->x, cursor->y );
+        if( internals->pointerWindow() != NULL )
+            {
+            if( before != internals->pointerWindow())
+                setCursorName( internals->cursorName());
+            wlr_seat_pointer_clear_focus( seat );
+            return;
+            }
+        }
     if( v == NULL )
         wlr_cursor_set_xcursor( cursor, cursor_mgr, "default" );
     if( surface != NULL )
@@ -902,6 +981,15 @@ void Server::cursorMotionAbsolute( void* data )
 
 void Server::pointerButton( uint32_t time, uint32_t button, bool pressed )
     {
+    if( internals != NULL && internals->pointerWindow() != NULL && grab_mode == GrabNone )
+        {
+        int b = button == BTN_LEFT ? 1 : button == BTN_RIGHT ? 2 : button == BTN_MIDDLE ? 3 : 0;
+        if( b != 0 )
+            internals->pointerButton( b, pressed );
+        if( !pressed )
+            processMotion( time ); // the window under the pointer may be another one now
+        return;
+        }
     if( !pressed )
         {
         if( grab_mode != GrabNone )
@@ -959,12 +1047,21 @@ void Server::cursorButton( void* data )
 void Server::cursorAxis( void* data )
     {
     const wlr_pointer_axis_event* event = static_cast< const wlr_pointer_axis_event* >( data );
+    if( internals != NULL && internals->pointerWindow() != NULL )
+        {
+        // Qt: 120 per notch, positive away from the user
+        int delta = event->delta_discrete != 0 ? -event->delta_discrete : int( -event->delta * 8 );
+        internals->pointerWheel( delta, event->orientation == WL_POINTER_AXIS_HORIZONTAL_SCROLL );
+        return;
+        }
     wlr_seat_pointer_notify_axis( seat, event->time_msec, event->orientation, event->delta,
         event->delta_discrete, event->source, event->relative_direction );
     }
 
 void Server::cursorFrame( void* )
     {
+    if( internals != NULL && internals->pointerWindow() != NULL )
+        return;
     wlr_seat_pointer_notify_frame( seat );
     }
 

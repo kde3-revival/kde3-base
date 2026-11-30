@@ -21,9 +21,12 @@ kde3_add_executable(kwin_wayland
   SOURCES
     main.cpp
     server.cpp
+    internal.cpp
+    internaltest.cpp
     ${_kwl_protocol_headers}
   MOC
     server.h
+    internaltest.h
   LINK
     KDE3::kdecore
     PkgConfig::KWIN_WLROOTS

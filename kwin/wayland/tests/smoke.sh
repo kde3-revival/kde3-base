@@ -15,7 +15,7 @@ mkfifo "$RUN/ctl"
 export XDG_RUNTIME_DIR=$RUN XKB_DEFAULT_LAYOUT=ro LANG=ro_RO.UTF-8 LC_ALL=ro_RO.UTF-8
 unset DISPLAY WAYLAND_DISPLAY
 rm -f "$OUT"/*.png "$OUT"/wltest*.out "$OUT"/kwl.log
-WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=1 \
+WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=1 KWIN_WAYLAND_TEST_INTERNAL=1 \
   KWIN_WAYLAND_CONTROL=$RUN/ctl "$KWL" > "$OUT/kwl.log" 2>&1 &
 KPID=$!
 trap 'kill $KPID 2>/dev/null; wait $KPID 2>/dev/null; rm -rf "$RUN"' EXIT
@@ -105,6 +105,26 @@ check "maximize request (double click on the title)" "waitfor '$OUT/kwl.log' 'KW
 sleep 0.5
 check "the client takes the output's size" "grep -qE '^RESIZE: (1280|1272)x' '$OUT/wltest2.out'"
 shot 06-maximized
+
+# ---- KWin's own Qt windows (Qt's internal platform: a kde3-qt with the
+# Wayland back end, e.g. LD_LIBRARY_PATH=.../build/qt3-runtime/lib)
+if grep -q 'KWL: NOTE Qt has no internal platform' "$OUT/kwl.log"; then
+  echo "SKIP internal windows (this Qt has no internal platform)"
+else
+  check "KWin's test window maps" "grep -q 'KWL: INTERNAL MAP [0-9]* 20,20 ' '$OUT/kwl.log'"
+  c click 150 78
+  check "a click on its button" "waitfor '$OUT/kwl.log' 'KWL: INTERNAL CLICK'"
+  check "its popup menu maps" "waitfor '$OUT/kwl.log' 'KWL: INTERNAL MAP [0-9]* popup '"
+  shot 07-internal-menu
+  M=$(grep 'KWL: INTERNAL MAP [0-9]* popup ' "$OUT/kwl.log" | tail -1 | awk '{print $6, $7}' | tr ',x' '  ')
+  set -- $M
+  c click $(( $1 + 30 )) $(( $2 + $4 * 5 / 6 ))
+  check "the third menu item is chosen" "waitfor '$OUT/kwl.log' 'KWL: INTERNAL MENU 3'"
+  N=$(grep -c 'KWL: INTERNAL UNMAP' "$OUT/kwl.log")
+  c click 150 78; c click 1100 650
+  check "a click outside closes the menu, nothing chosen" \
+    "[ \$(grep -c 'KWL: INTERNAL UNMAP' '$OUT/kwl.log') -gt $N ] && [ \$(grep -c 'KWL: INTERNAL MENU' '$OUT/kwl.log') -eq 1 ]"
+fi
 
 c key ctrl+alt+BackSpace
 check "Ctrl+Alt+Backspace quits" "for i in \$(seq 30); do kill -0 $KPID 2>/dev/null || break; sleep 0.1; done; ! kill -0 $KPID 2>/dev/null"

@@ -47,6 +47,8 @@ namespace KWinWayland
 {
 
 class Server;
+class InternalWindows;
+class InternalWindow;
 
 // a wl_listener calling a member function of its owner
 template< class T >
@@ -170,8 +172,18 @@ class Server : public QObject
         Server();
         ~Server();
         // creates the display, the backend and the globals, starts the
-        // backend and exports WAYLAND_DISPLAY; false on failure
+        // backend (the outputs exist afterwards) and exports
+        // WAYLAND_DISPLAY; false on failure.  Before QApplication: Qt's
+        // internal platform wants the size of the layout
         bool start();
+        // KWin's own Qt windows (InternalWindows) when Qt can; before
+        // QApplication too
+        bool installInternalPlatform();
+        // once QApplication exists: Qt's event loop drives wlroots
+        void attachToQt();
+        void internalMapped( InternalWindow* w );
+        void internalUnmapped( InternalWindow* w );
+        void setCursorName( const char* name );
         const char* socketName() const { return socket; }
 
         // called by the objects above
@@ -212,6 +224,7 @@ class Server : public QObject
         QPtrList< Output > outputs;
         QPtrList< Keyboard > keyboards;
         Keyboard* virtual_keyboard; // the test driver's
+        InternalWindows* internals; // NULL: Qt has no internal platform
     private slots:
         void dispatch();
         void aboutToBlock();
@@ -232,7 +245,10 @@ class Server : public QObject
         void requestPrimarySelection( void* );
         void processMotion( uint32_t time );
         void pointerButton( uint32_t time, uint32_t button, bool pressed );
-        View* viewAt( double lx, double ly, wlr_surface** surface, double* sx, double* sy );
+        // what is under the pointer: a client's surface (and its view), or
+        // one of KWin's own windows
+        View* viewAt( double lx, double ly, wlr_surface** surface, double* sx, double* sy,
+                      InternalWindow** internal = NULL );
         void updateCapabilities();
         void cycleFocus();
         void place( View* v );
