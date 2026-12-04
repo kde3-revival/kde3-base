@@ -131,6 +131,7 @@ private slots:
   void slotRebootNoCnf();
   void slotSuspend();
   void slotHibernate();
+  void slotPowerButton();
   void slotLaunchCalculator();
   void slotLaunchBrowser();
   void slotLaunchMail();
@@ -177,12 +178,19 @@ protected:
 
 private slots:
   void desktopResized();
+  void slotSleepKeysUp();
 
 private:
 
   KGlobalAccel *keys;
-  int m_sleepKeysHandled; // last told to ksmserver: 1 suspend, 2 hibernate key, -1 not yet
+  int m_sleepKeysHandled; // last told to ksmserver: 1 suspend, 2 hibernate, 4 power key, -1 not yet
   void readShortcuts();
+
+  // sleeping once the keys are up: "suspend()" or "hibernate()", or 0
+  const char* m_pendingSleep;
+  QTimer* m_sleepKeysTimer;
+  int m_sleepKeysWaited; // ms
+  void requestSleep( const char* call );
 
   KWinModule* m_pKwinmodule;
 

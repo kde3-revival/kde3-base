@@ -46,10 +46,13 @@
 
 	// through ksmserver (which locks the screen first if so configured);
 	// the keyboards' sleep keys by default, as systemd-logind treats them:
-	// KEY_SLEEP (XF86Sleep) suspends, KEY_SUSPEND (XF86Suspend) hibernates
+	// KEY_SLEEP (XF86Sleep) suspends, KEY_SUSPEND (XF86Suspend) hibernates;
+	// the power button (KEY_POWER, XF86PowerOff) asks what to do, where
+	// logind would turn the computer off at once
 	keys->insert( "Group:Power", i18n("Power") );
 	DEF( I18N_NOOP("Suspend"), "XF86Sleep", "XF86Sleep", slotSuspend() );
 	DEF( I18N_NOOP("Hibernate"), "XF86Suspend;XF86Hibernate", "XF86Suspend;XF86Hibernate", slotHibernate() );
+	DEF( I18N_NOOP("Power Button"), "XF86PowerOff", "XF86PowerOff", slotPowerButton() );
 
 	// the keyboards' launcher keys (X keysyms by name), like GNOME;
 	// the media keys belong to the volume applet

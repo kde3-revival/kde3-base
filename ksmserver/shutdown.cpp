@@ -54,6 +54,9 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 #ifdef HAVE_LIMITS_H
 #include <limits.h>
+#ifdef __linux__
+#include <sys/timerfd.h>
+#endif
 #endif
 
 #include <qfile.h>
@@ -65,6 +68,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include <qguardedptr.h>
 #include <qtimer.h>
 #include <qregexp.h>
+#include <qsocketnotifier.h>
 
 #include <klocale.h>
 #include <kglobal.h>
@@ -400,6 +404,8 @@ void KSMServer::sleepInternal( bool hibernate )
 {
     if ( state != Idle || dialogActive )
         return;
+    if ( justWokeUp( hibernate ? "hibernate" : "suspend" ) )
+        return;
     KConfig* config = KGlobal::config();
     config->reparseConfiguration();
     config->setGroup( "General" );
@@ -413,19 +419,28 @@ void KSMServer::sleepInternal( bool hibernate )
 /*
  A key bound in KDE is also seen by systemd-logind, which reads the
  keyboards itself: with its default HandleSuspendKey=suspend the sleep
- key would suspend twice (and without locking the screen first).  Like
- GNOME, KDE takes logind's "block" inhibitor for its suspend key
- (KEY_SLEEP, XF86Sleep) and/or its hibernate key (KEY_SUSPEND,
- XF86Suspend) while kdesktop has them bound, and gives them back to
- logind when they are not bound any more, or kdesktop is gone.  The lock
- goes away with ksmserver.
+ key would suspend twice (and without locking the screen first), and
+ with HandlePowerKey=poweroff the power key turns the computer off at
+ once, without asking and without saving the session.  Like GNOME, KDE
+ takes logind's "block" inhibitor for its suspend key (KEY_SLEEP,
+ XF86Sleep), its hibernate key (KEY_SUSPEND, XF86Suspend) and/or its
+ power key (KEY_POWER, XF86PowerOff) while kdesktop has them bound, and
+ gives them back to logind when they are not bound any more, or kdesktop
+ is gone.  The lock goes away with ksmserver.
 
  While the screen saver or the locker runs, it has the keyboard grabbed
- and no global shortcut works: logind gets the keys back meanwhile (the
- screen is locked already, or the saver would have ended on that key
- press anyway), else the sleep key would do nothing then.
+ and no global shortcut works: logind gets the sleep keys back meanwhile
+ (the screen is locked already, or the saver would have ended on that
+ key press anyway), else the sleep key would do nothing then.  Not the
+ power key: turning the computer off at once is the very thing to
+ avoid, and doing nothing while the screen is locked is the safe side.
 */
 void KSMServer::setSleepKeysHandled( bool suspendKey, bool hibernateKey )
+{
+    setPowerKeysHandled( suspendKey, hibernateKey, boundPowerKey );
+}
+
+void KSMServer::setPowerKeysHandled( bool suspendKey, bool hibernateKey, bool powerKey )
 {
     static bool connected = false;
     if ( !connected ) {
@@ -441,8 +456,8 @@ void KSMServer::setSleepKeysHandled( bool suspendKey, bool hibernateKey )
     }
     boundSuspendKey = suspendKey;
     boundHibernateKey = hibernateKey;
-    if ( !screensaverRunning )
-        inhibitSleepKeys( suspendKey, hibernateKey );
+    boundPowerKey = powerKey;
+    updateKeysInhibitor();
 }
 
 // a restarted kdesktop tells its keys again
@@ -450,39 +465,46 @@ void KSMServer::dcopApplicationRemoved( const QCString& appId )
 {
     if ( appId != "kdesktop" )
         return;
-    boundSuspendKey = boundHibernateKey = false;
+    boundSuspendKey = boundHibernateKey = boundPowerKey = false;
     screensaverRunning = false;
-    inhibitSleepKeys( false, false );
+    updateKeysInhibitor();
 }
 
 void KSMServer::screensaverStarted()
 {
     screensaverRunning = true;
-    inhibitSleepKeys( false, false );
+    updateKeysInhibitor();
 }
 
 void KSMServer::screensaverStopped()
 {
     screensaverRunning = false;
-    inhibitSleepKeys( boundSuspendKey, boundHibernateKey );
+    updateKeysInhibitor();
 }
 
-void KSMServer::inhibitSleepKeys( bool suspendKey, bool hibernateKey )
+void KSMServer::updateKeysInhibitor()
 {
-    if ( suspendKey == inhibitedSuspendKey && hibernateKey == inhibitedHibernateKey )
+    const bool suspendKey = boundSuspendKey && !screensaverRunning;
+    const bool hibernateKey = boundHibernateKey && !screensaverRunning;
+    const bool powerKey = boundPowerKey;
+    if ( suspendKey == inhibitedSuspendKey && hibernateKey == inhibitedHibernateKey &&
+         powerKey == inhibitedPowerKey )
         return;
     int fd = -1;
-    if ( suspendKey || hibernateKey ) {
-        QCString what;
+    if ( suspendKey || hibernateKey || powerKey ) {
+        QStringList what;
         if ( suspendKey )
-            what = "handle-suspend-key";
+            what << "handle-suspend-key";
         if ( hibernateKey )
-            what += what.isEmpty() ? "handle-hibernate-key" : ":handle-hibernate-key";
+            what << "handle-hibernate-key";
+        if ( powerKey )
+            what << "handle-power-key";
+        const QCString whatStr = what.join( ":" ).latin1();
         QString error;
         // (the new lock first: no moment without one)
-        fd = Logind::inhibit( what, QString::fromLatin1( "KDE handles the sleep keys" ), &error );
+        fd = Logind::inhibit( whatStr, QString::fromLatin1( "KDE handles these keys" ), &error );
         if ( fd < 0 ) {
-            kdWarning( 1218 ) << "logind Inhibit(" << what << "): " << error << endl;
+            kdWarning( 1218 ) << "logind Inhibit(" << whatStr << "): " << error << endl;
             return; // the old lock stays, it is asked again next time
         }
     }
@@ -491,6 +513,135 @@ void KSMServer::inhibitSleepKeys( bool suspendKey, bool hibernateKey )
     sleepKeysInhibitor = fd;
     inhibitedSuspendKey = suspendKey;
     inhibitedHibernateKey = hibernateKey;
+    inhibitedPowerKey = powerKey;
+}
+
+void KSMServer::powerButton()
+{
+    // Not from within the DCOP call: the dialog is modal
+    QTimer::singleShot( 0, this, SLOT( powerButtonInternal() ) );
+}
+
+void KSMServer::powerButtonInternal()
+{
+    if ( state != Idle || dialogActive )
+        return;
+    if ( justWokeUp( "the power key" ) )
+        return;
+    // Always the dialog (even with confirmLogout=false): one press of a
+    // button must not end the session
+    shutdown( KApplication::ShutdownConfirmYes, KApplication::ShutdownTypeDefault,
+              KApplication::ShutdownModeDefault );
+}
+
+/*
+ Waking up.  A request to sleep can come in right after the computer
+ woke up although nobody asked for it then: the sleep key's auto-repeat
+ when the key was still held down as the session was frozen (the X
+ server repeats it on waking up, before it learns that the key went up
+ meanwhile), or a request that was on its way as the session was frozen.
+ The computer would go straight back to sleep.  So for a few seconds
+ after waking up ksmserver ignores requests to sleep, and the power key.
+
+ Waking up is noticed through a timerfd that is cancelled whenever the
+ wall clock jumps, which the kernel also does on resume; whether the
+ computer has slept since tells CLOCK_BOOTTIME, which counts the time
+ asleep, from CLOCK_MONOTONIC, which does not.  The request may come
+ before the timerfd is looked at: the clocks are checked then too.
+*/
+static const int wakeUpQuietTime = 3000; // ms
+
+static Q_INT64 clockMs( clockid_t clock )
+{
+    struct timespec ts;
+    if ( clock_gettime( clock, &ts ) != 0 )
+        return 0;
+    return Q_INT64( ts.tv_sec ) * 1000 + ts.tv_nsec / 1000000;
+}
+
+// time spent asleep since boot
+static Q_INT64 sleptMs()
+{
+#ifdef CLOCK_BOOTTIME
+    return clockMs( CLOCK_BOOTTIME ) - clockMs( CLOCK_MONOTONIC );
+#else
+    return 0;
+#endif
+}
+
+void KSMServer::setupResumeWatch()
+{
+    resumeWatch = 0;
+    resumeWatchFd = -1;
+    knownSleptMs = sleptMs();
+    wokeUpAt = -1;
+#if defined( __linux__ ) && defined( TFD_TIMER_CANCEL_ON_SET )
+    resumeWatchFd = timerfd_create( CLOCK_REALTIME, TFD_NONBLOCK | TFD_CLOEXEC );
+    if ( resumeWatchFd < 0 || !armResumeWatch() ) {
+        kdWarning( 1218 ) << "Cannot watch for waking up: " << strerror( errno ) << endl;
+        if ( resumeWatchFd >= 0 )
+            ::close( resumeWatchFd );
+        resumeWatchFd = -1;
+        return;
+    }
+    resumeWatch = new QSocketNotifier( resumeWatchFd, QSocketNotifier::Read, this );
+    connect( resumeWatch, SIGNAL( activated( int ) ), SLOT( resumeWatchActivated() ) );
+#endif
+}
+
+// A timer that never expires, but is cancelled when the clock jumps
+bool KSMServer::armResumeWatch()
+{
+#if defined( __linux__ ) && defined( TFD_TIMER_CANCEL_ON_SET )
+    struct itimerspec spec;
+    memset( &spec, 0, sizeof( spec ) );
+    spec.it_value.tv_sec = time( 0 ) + 10 * 365 * 24 * 3600;
+    return timerfd_settime( resumeWatchFd, TFD_TIMER_ABSTIME | TFD_TIMER_CANCEL_ON_SET,
+                            &spec, 0 ) == 0;
+#else
+    return false;
+#endif
+}
+
+void KSMServer::resumeWatchActivated()
+{
+    // ECANCELED: the clock jumped; read() also clears the readability
+    Q_UINT64 expirations;
+    if ( ::read( resumeWatchFd, &expirations, sizeof( expirations ) ) < 0 &&
+         errno != ECANCELED && errno != EAGAIN )
+        kdWarning( 1218 ) << "Watching for waking up: " << strerror( errno ) << endl;
+    if ( !armResumeWatch() ) {
+        kdWarning( 1218 ) << "Cannot watch for waking up any more: " << strerror( errno ) << endl;
+        delete resumeWatch;
+        resumeWatch = 0;
+        ::close( resumeWatchFd );
+        resumeWatchFd = -1;
+    }
+    checkWokeUp();
+}
+
+void KSMServer::checkWokeUp()
+{
+    const Q_INT64 slept = sleptMs();
+    // (more than the clocks' rounding)
+    if ( slept - knownSleptMs > 100 ) {
+        knownSleptMs = slept;
+        wokeUpAt = clockMs( CLOCK_MONOTONIC );
+        kdDebug( 1218 ) << "The computer woke up" << endl;
+    }
+}
+
+bool KSMServer::justWokeUp( const char* what )
+{
+    checkWokeUp();
+    if ( wokeUpAt < 0 )
+        return false;
+    const Q_INT64 since = clockMs( CLOCK_MONOTONIC ) - wokeUpAt;
+    if ( since >= wakeUpQuietTime )
+        return false;
+    kdWarning( 1218 ) << "Ignoring " << what << ": the computer woke up "
+                      << since << " ms ago" << endl;
+    return true;
 }
 
 void KSMServer::pendingShutdownTimeout()

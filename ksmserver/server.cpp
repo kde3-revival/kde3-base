@@ -589,9 +589,10 @@ KSMServer::KSMServer( const QString& windowManager, bool _only_local )
     shutdownType = KApplication::ShutdownTypeNone;
     logindShutdown = false;
     sleepKeysInhibitor = -1;
-    inhibitedSuspendKey = inhibitedHibernateKey = false;
-    boundSuspendKey = boundHibernateKey = false;
+    inhibitedSuspendKey = inhibitedHibernateKey = inhibitedPowerKey = false;
+    boundSuspendKey = boundHibernateKey = boundPowerKey = false;
     screensaverRunning = false;
+    setupResumeWatch();
 
     state = Idle;
     dialogActive = false;
@@ -698,7 +699,14 @@ void KSMServer::cleanUp()
 {
     if (clean) return;
     clean = true;
-    inhibitSleepKeys( false, false );
+    // the keys go back to logind
+    boundSuspendKey = boundHibernateKey = boundPowerKey = false;
+    updateKeysInhibitor();
+    delete resumeWatch;
+    resumeWatch = 0;
+    if ( resumeWatchFd >= 0 )
+        ::close( resumeWatchFd );
+    resumeWatchFd = -1;
     IceFreeListenObjs (numTransports, listenObjs);
 
     QCString fName = QFile::encodeName(locateLocal("socket", "KSMserver"));

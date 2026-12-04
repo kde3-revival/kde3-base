@@ -65,7 +65,13 @@ k_dcop:
     void hibernate();
     // kdesktop has global shortcuts with logind's suspend key (XF86Sleep)
     // or its hibernate key (XF86Suspend): logind must leave them alone
+    // (the older call, which leaves the power key as it is)
     void setSleepKeysHandled( bool suspendKey, bool hibernateKey );
+    // and with its power key (XF86PowerOff)
+    void setPowerKeysHandled( bool suspendKey, bool hibernateKey, bool powerKey );
+    // the power key, from kdesktop: the logout dialog, where logind
+    // would have turned the computer off at once
+    void powerButton();
     // kdesktop's screen saver or locker runs (it has the keyboard grabbed)
     void screensaverStarted();
     void screensaverStopped();
@@ -123,6 +129,8 @@ private slots:
     void pendingShutdownTimeout();
     void suspendInternal();
     void hibernateInternal();
+    void powerButtonInternal();
+    void resumeWatchActivated();
 
     void autoStart0();
     void autoStart1();
@@ -205,13 +213,25 @@ private:
     QString bootOption;
     // shutdownType is carried out by systemd-logind, not by the DM
     bool logindShutdown;
-    // logind's lock while KDE handles its sleep keys, or -1, and for which;
-    // the keys kdesktop has bound; whether its saver or locker runs
+    // logind's lock while KDE handles its sleep or power keys, or -1,
+    // and for which; the keys kdesktop has bound; whether its saver or
+    // locker runs
     int sleepKeysInhibitor;
-    bool inhibitedSuspendKey, inhibitedHibernateKey;
-    bool boundSuspendKey, boundHibernateKey;
+    bool inhibitedSuspendKey, inhibitedHibernateKey, inhibitedPowerKey;
+    bool boundSuspendKey, boundHibernateKey, boundPowerKey;
     bool screensaverRunning;
-    void inhibitSleepKeys( bool suspendKey, bool hibernateKey );
+    void updateKeysInhibitor();
+
+    // waking up: requests to sleep (or the power key) left over from
+    // before the sleep are not acted upon right after it
+    int resumeWatchFd;
+    QSocketNotifier* resumeWatch;
+    Q_INT64 knownSleptMs; // time asleep since boot, as last seen
+    Q_INT64 wokeUpAt;     // CLOCK_MONOTONIC ms, or -1
+    void setupResumeWatch();
+    bool armResumeWatch();
+    void checkWokeUp();
+    bool justWokeUp( const char* what );
 
     bool clean;
     KSMClient* clientInteracting;

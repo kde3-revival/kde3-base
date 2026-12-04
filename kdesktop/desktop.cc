@@ -67,6 +67,7 @@
 #include <kapplication.h>
 #include <kshortcutlist.h>
 #include <qdatastream.h>
+#include <qtimer.h>
 #include <X11/XF86keysym.h>
 // Create the equivalent of KAccelBase::connectItem
 // and then remove this include and fix reconnects in initRoot() -- ellis
@@ -150,6 +151,9 @@ KDesktop::KDesktop( bool x_root_hack, bool wait_for_kded ) :
   m_miniCli = 0; // created on demand
   keys = 0; // created later
   m_sleepKeysHandled = -1;
+  m_pendingSleep = 0;
+  m_sleepKeysTimer = 0;
+  m_sleepKeysWaited = 0;
   KGlobal::locale()->insertCatalogue("kdesktop");
   KGlobal::locale()->insertCatalogue("libkonq"); // needed for apps using libkonq
   KGlobal::locale()->insertCatalogue("libdmctl");
@@ -912,12 +916,69 @@ void KDesktop::slotRebootNoCnf()
 void KDesktop::slotSuspend()
 {
     // ksmserver locks the screen first if the user wants that
-    kapp->dcopClient()->send( "ksmserver", "ksmserver", "suspend()", QByteArray() );
+    requestSleep( "suspend()" );
 }
 
 void KDesktop::slotHibernate()
 {
-    kapp->dcopClient()->send( "ksmserver", "ksmserver", "hibernate()", QByteArray() );
+    requestSleep( "hibernate()" );
+}
+
+/*
+ A sleep shortcut sleeps once all the keys are up again.  Held down as
+ the session is frozen, the key would auto-repeat on waking up (the X
+ server repeats it before it learns that the key went up meanwhile), and
+ the computer would go straight back to sleep; or it would be stuck down
+ for the applications.  While waiting, the auto-repeat of the shortcut
+ itself is ignored.  A key that seems stuck delays sleeping by at most
+ two seconds.
+*/
+static const int sleepKeysPoll = 50;     // ms
+static const int sleepKeysMaxWait = 2000; // ms
+
+void KDesktop::requestSleep( const char* call )
+{
+    if ( m_pendingSleep )
+        return; // auto-repeat
+    m_pendingSleep = call;
+    m_sleepKeysWaited = 0;
+    if ( !m_sleepKeysTimer ) {
+        m_sleepKeysTimer = new QTimer( this );
+        connect( m_sleepKeysTimer, SIGNAL( timeout() ), SLOT( slotSleepKeysUp() ) );
+    }
+    slotSleepKeysUp();
+}
+
+void KDesktop::slotSleepKeysUp()
+{
+    if ( !m_pendingSleep ) {
+        m_sleepKeysTimer->stop();
+        return;
+    }
+    char keys[ 32 ];
+    XQueryKeymap( qt_xdisplay(), keys );
+    bool down = false;
+    for ( int i = 0; i < 32 && !down; ++i )
+        down = keys[ i ] != 0;
+    if ( down && m_sleepKeysWaited < sleepKeysMaxWait ) {
+        if ( !m_sleepKeysTimer->isActive() )
+            m_sleepKeysTimer->start( sleepKeysPoll );
+        m_sleepKeysWaited += sleepKeysPoll;
+        return;
+    }
+    m_sleepKeysTimer->stop();
+    if ( down )
+        kdWarning( 1204 ) << "Keys still down after " << sleepKeysMaxWait
+                          << " ms, sleeping anyway" << endl;
+    const char* call = m_pendingSleep;
+    m_pendingSleep = 0;
+    kapp->dcopClient()->send( "ksmserver", "ksmserver", call, QByteArray() );
+}
+
+void KDesktop::slotPowerButton()
+{
+    // ksmserver shows the logout dialog (not right after waking up)
+    kapp->dcopClient()->send( "ksmserver", "ksmserver", "powerButton()", QByteArray() );
 }
 
 /*
@@ -1079,17 +1140,18 @@ void KDesktop::slotLaunchMediaPlayer()
 }
 
 /*
- The global shortcuts, and whether one of them is a sleep key that
- systemd-logind would also act on: then ksmserver keeps it from doing so
- (see KSMServer::setSleepKeysHandled()).
+ The global shortcuts, and whether one of them is a sleep key or the
+ power key that systemd-logind would also act on: then ksmserver keeps
+ it from doing so (see KSMServer::setPowerKeysHandled()).
 */
 void KDesktop::readShortcuts()
 {
     keys->readSettings();
     keys->updateConnections();
 
-    // logind's suspend key (KEY_SLEEP) and hibernate key (KEY_SUSPEND)
-    bool suspendKey = false, hibernateKey = false;
+    // logind's suspend key (KEY_SLEEP), hibernate key (KEY_SUSPEND) and
+    // power key (KEY_POWER)
+    bool suspendKey = false, hibernateKey = false, powerKey = false;
     KAccelShortcutList list( keys );
     for ( uint i = 0; i < list.count(); ++i )
     {
@@ -1100,16 +1162,17 @@ void KDesktop::readShortcuts()
             const uint sym = seq.count() == 1 ? seq.key( 0 ).sym() : 0;
             suspendKey = suspendKey || sym == XF86XK_Sleep;
             hibernateKey = hibernateKey || sym == XF86XK_Suspend;
+            powerKey = powerKey || sym == XF86XK_PowerOff;
         }
     }
-    const int handled = ( suspendKey ? 1 : 0 ) | ( hibernateKey ? 2 : 0 );
+    const int handled = ( suspendKey ? 1 : 0 ) | ( hibernateKey ? 2 : 0 ) | ( powerKey ? 4 : 0 );
     if ( m_sleepKeysHandled != handled )
     {
         m_sleepKeysHandled = handled;
         QByteArray data;
         QDataStream arg( data, IO_WriteOnly );
-        arg << suspendKey << hibernateKey;
-        kapp->dcopClient()->send( "ksmserver", "ksmserver", "setSleepKeysHandled(bool,bool)", data );
+        arg << suspendKey << hibernateKey << powerKey;
+        kapp->dcopClient()->send( "ksmserver", "ksmserver", "setPowerKeysHandled(bool,bool,bool)", data );
     }
 }
 
