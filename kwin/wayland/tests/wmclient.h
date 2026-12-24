@@ -19,6 +19,12 @@
    prepared <n>         another window: KWin::setType( Utility ), KWin::setState(
                         SkipTaskbar | KeepAbove ) before show(), KWin::setOnDesktop(
                         n ) right after it (KMail's tray), title "wmclient prepared"
+   dock <x> <y> <w> <h>  a panel (KWin::setType( Dock )) at x, y reserving its height
+                        at the bottom (KWin::setExtendedStrut()), title "wmclient dock"
+   dockstrut <height>   its bottom strut changes; dockhide hides it
+   desk                 a desktop window (KWin::setType( Desktop )), 1280x720
+   workarea <n>         WM: WORKAREA <n> <KWinModule::workArea( n )>, WM: WORKAREAX
+                        <KWinModule::workArea( QValueList<WId>(), n )>
    quit
 
  This file is part of the KDE project.  License: GPL v2 or later.
@@ -49,6 +55,8 @@ private slots:
     void count( int n );
     void names();
     void stacking();
+    void workArea();
+    void strut();
 private:
     void command( const QString& line );
     void list();
@@ -57,6 +65,8 @@ private:
     QSocketNotifier* notifier;
     QWidget* own;
     QWidget* prepared;
+    QWidget* dock;
+    QWidget* desk;
 };
 
 #endif

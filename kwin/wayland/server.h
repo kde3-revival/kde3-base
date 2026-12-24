@@ -152,6 +152,15 @@ class View
         bool k3_has_position;
         int k3_x, k3_y; // the frame's top left corner it asked for
         uint32_t k3_type, k3_states;
+        // _NET_WM_STRUT_PARTIAL (kde3_toplevel_v1.set_strut): left, right,
+        // top, bottom: width, start, end each
+        int k3_strut[ 12 ];
+        bool hasStrut() const;
+        // KWin's special windows: the desktop (kdesktop), docks (kicker):
+        // no decoration, not placed, not moved, never in the tab box
+        bool isDesktop() const;
+        bool isDock() const;
+        bool isSpecial() const { return isDesktop() || isDock(); }
         // the window geometry plus the decoration's borders (no decoration: none)
         void frameExtents( int& left, int& top, int& right, int& bottom ) const;
         // tell the client where it is (kde3_toplevel_v1.geometry)
@@ -304,6 +313,18 @@ class Server : public QObject
         void takeShot( Output* o );
         // the usable area of the output the view is mostly on
         wlr_box outputArea( View* v ) const;
+        // KWin's work areas: an output (index) on a desktop less the struts
+        // of the docks on it (MaximizeArea, PlacementArea), the layout's box
+        // less all of them (_NET_WORKAREA)
+        wlr_box workArea( int screen, int desktop ) const;
+        wlr_box workArea( int desktop ) const;
+        // the work area of the output of v (or under the pointer: NULL) on
+        // the desktop it shows
+        wlr_box workAreaFor( View* v ) const;
+        // a strut changed (mapped, unmapped, moved to another desktop):
+        // maximized windows follow, KWL: WORKAREA lines
+        void updateWorkAreas();
+        QStringList logged_areas;
         void log( const char* fmt, ... ) __attribute__(( format( printf, 2, 3 )));
 
         wl_display* display;
@@ -315,6 +336,7 @@ class Server : public QObject
         wlr_scene_tree* background_tree; // the layers, bottom first
         wlr_scene_tree* below_tree; // keep below others
         wlr_scene_tree* windows_tree;
+        wlr_scene_tree* dock_tree; // docks (KWin's DockLayer)
         wlr_scene_tree* above_tree; // keep above others
         WindowMenu* window_menu;
         QPtrList< View > focus_chain; // the most recently active first (KWin's)

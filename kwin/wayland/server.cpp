@@ -87,6 +87,7 @@ void Output::updateBackground()
         {
         static const float color[ 4 ] = { 0x30 / 255.0f, 0x5a / 255.0f, 0x8c / 255.0f, 1.0f };
         background = wlr_scene_rect_create( server->background_tree, box.width, box.height, color );
+        wlr_scene_node_lower_to_bottom( &background->node ); // below a desktop window
         }
     wlr_scene_rect_set_size( background, box.width, box.height );
     wlr_scene_node_set_position( &background->node, box.x, box.y );
@@ -108,6 +109,7 @@ View::View( Server* s, wlr_xdg_toplevel* t )
       pending_edges( 0 )
     {
     memset( &restore, 0, sizeof( restore ));
+    memset( k3_strut, 0, sizeof( k3_strut ));
     frame = wlr_scene_tree_create( server->windows_tree );
     frame->node.data = this;
     tree = wlr_scene_xdg_surface_create( frame, t->base );
@@ -208,6 +210,8 @@ void View::requestPosition( int fx, int fy )
     setPosition( fx + l - g.x, fy + t - g.y );
     server->log( "MOVED %d %d,%d (application)", id, fx, fy );
     server->viewScreenChanged( this, from );
+    if( hasStrut())
+        server->updateWorkAreas();
     }
 
 void View::setGeometry( const wlr_box& b )
@@ -302,11 +306,27 @@ void View::decorationDestroy( void* )
         updateDecoration();
     }
 
+bool View::hasStrut() const
+    {
+    return k3_strut[ 0 ] > 0 || k3_strut[ 3 ] > 0 || k3_strut[ 6 ] > 0 || k3_strut[ 9 ] > 0;
+    }
+
+bool View::isDesktop() const
+    {
+    return k3_type == KDE3_TOPLEVEL_V1_WINDOW_TYPE_DESKTOP;
+    }
+
+bool View::isDock() const
+    {
+    return k3_type == KDE3_TOPLEVEL_V1_WINDOW_TYPE_DOCK;
+    }
+
 void View::updateDecoration()
     {
     // a splash screen has no decoration (KWin: NET::Splash)
     bool want = mapped && ssd && server->decorations != NULL && !toplevel->scheduled.fullscreen
-        && k3_type != KDE3_TOPLEVEL_V1_WINDOW_TYPE_SPLASH;
+        && k3_type != KDE3_TOPLEVEL_V1_WINDOW_TYPE_SPLASH && !isSpecial()
+        && k3_type != KDE3_TOPLEVEL_V1_WINDOW_TYPE_NOTIFICATION;
     if( want && decoration == NULL )
         {
         decoration = new Decoration( this, server->decorations );
@@ -523,7 +543,7 @@ Server::Server()
     tabbox = NULL;
     tabbox_active = false;
     tabbox_current = NULL;
-    below_tree = above_tree = NULL;
+    below_tree = dock_tree = above_tree = NULL;
     window_menu = NULL;
     internals = NULL;
     kde3wm = NULL;
@@ -667,6 +687,7 @@ bool Server::start()
     background_tree = wlr_scene_tree_create( &scene->tree );
     below_tree = wlr_scene_tree_create( &scene->tree );
     windows_tree = wlr_scene_tree_create( &scene->tree );
+    dock_tree = wlr_scene_tree_create( &scene->tree );
     above_tree = wlr_scene_tree_create( &scene->tree );
 
     xdg_shell = wlr_xdg_shell_create( display, 6 );
@@ -782,8 +803,23 @@ static void k3SetStates( wl_client*, wl_resource* resource, uint32_t states )
             : v->server->desktops.current( v->server->screenOf( v )));
     }
 
+static void k3SetStrut( wl_client*, wl_resource* resource, int32_t lw, int32_t ls, int32_t le,
+    int32_t rw, int32_t rs, int32_t re, int32_t tw, int32_t ts, int32_t te, int32_t bw, int32_t bs, int32_t be )
+    {
+    View* v = k3View( resource );
+    if( v == NULL )
+        return;
+    const int s[ 12 ] = { lw, ls, le, rw, rs, re, tw, ts, te, bw, bs, be };
+    if( memcmp( s, v->k3_strut, sizeof( s )) == 0 )
+        return;
+    memcpy( v->k3_strut, s, sizeof( s ));
+    v->server->log( "STRUT %d %d %d %d %d", v->id, lw, rw, tw, bw );
+    if( v->mapped )
+        v->server->updateWorkAreas();
+    }
+
 static const struct kde3_toplevel_v1_interface kde3_toplevel_impl =
-    { k3Destroy, k3SetPosition, k3SetWindowType, k3SetStates };
+    { k3Destroy, k3SetPosition, k3SetWindowType, k3SetStates, k3SetStrut };
 
 static void k3ResourceDestroyed( wl_resource* resource )
     {
@@ -838,7 +874,7 @@ void Server::loadDecorations()
         decorations = NULL;
         return;
         }
-    kde3_shell = wl_global_create( display, &kde3_shell_v1_interface, 3, this, kde3ShellBind );
+    kde3_shell = wl_global_create( display, &kde3_shell_v1_interface, 4, this, kde3ShellBind );
     }
 
 View* Server::activeView() const
@@ -954,6 +990,7 @@ void Server::updateOutputIds()
     desktops.setOutputs( ids, &lost, &added );
     for( QPtrListIterator< View > it( views ); it.current(); ++it )
         updateVisibility( it.current());
+    updateWorkAreas();
     }
 
 void Server::loadDesktopSettings()
@@ -1054,7 +1091,7 @@ View* Server::nextShown( int screen, View* except )
     for( QPtrListIterator< View > it( focus_chain ); it.current(); ++it )
         {
         View* v = it.current();
-        if( v != except && v->mapped && !v->minimized && isOnShownDesktop( v )
+        if( v != except && v->mapped && !v->minimized && !v->isSpecial() && isOnShownDesktop( v )
             && ( screenOf( v ) == screen || !desktops.independent()))
             return v;
         }
@@ -1073,6 +1110,7 @@ void Server::setCurrentDesktop( int screen, int d )
     for( QPtrListIterator< View > it( views ); it.current(); ++it )
         updateVisibility( it.current());
     log( "DESKTOP %d %d", screen, d );
+    updateWorkAreas();
     View* active = activeView();
     if( active == NULL || !isOnShownDesktop( active ) || ( desktops.independent() && screenOf( active ) != screen ))
         {
@@ -1096,6 +1134,8 @@ void Server::setViewDesktop( View* v, int d )
         v->decoration->deco->desktopChange();
     v->sendStates();
     log( "WINDOWDESKTOP %d %d", v->id, d );
+    if( v->hasStrut())
+        updateWorkAreas();
     if( v == activeView() && !isOnShownDesktop( v ))
         {
         View* next = nextShown( screenOf( v ), v );
@@ -1191,6 +1231,124 @@ wlr_box Server::outputArea( View* v ) const
     return area;
     }
 
+// KWin's Client::adjustedClientArea() with partial struts: the strip of
+// each edge of the layout's box that the strut reserves, in the range it
+// spans; a strut intersecting area cuts it on that side
+static void applyStrut( const int* s, const wlr_box& root, wlr_box& area )
+    {
+    if( area.width <= 0 || area.height <= 0 )
+        return;
+    int left = area.x, top = area.y, right = area.x + area.width - 1, bottom = area.y + area.height - 1;
+    for( int edge = 0; edge < 4; ++edge )
+        {
+        int w = s[ edge * 3 ], start = s[ edge * 3 + 1 ], end = s[ edge * 3 + 2 ];
+        if( w <= 0 )
+            continue;
+        bool full = ( start == 0 && end == 0 ) || end < start; // _NET_WM_STRUT: the whole edge
+        wlr_box r;
+        if( edge == 0 || edge == 1 ) // left, right: a vertical strip
+            {
+            r.x = edge == 0 ? root.x : root.x + root.width - w;
+            r.width = w;
+            r.y = full ? root.y : start;
+            r.height = full ? root.height : end - start + 1;
+            }
+        else // top, bottom
+            {
+            r.y = edge == 2 ? root.y : root.y + root.height - w;
+            r.height = w;
+            r.x = full ? root.x : start;
+            r.width = full ? root.width : end - start + 1;
+            }
+        wlr_box cur = { left, top, right - left + 1, bottom - top + 1 }, i;
+        if( !wlr_box_intersection( &i, &r, &cur ))
+            continue;
+        if( edge == 0 )
+            left = QMAX( left, r.x + r.width );
+        else if( edge == 1 )
+            right = QMIN( right, r.x - 1 );
+        else if( edge == 2 )
+            top = QMAX( top, r.y + r.height );
+        else
+            bottom = QMIN( bottom, r.y - 1 );
+        }
+    area.x = left;
+    area.y = top;
+    area.width = QMAX( 0, right - left + 1 );
+    area.height = QMAX( 0, bottom - top + 1 );
+    }
+
+wlr_box Server::workArea( int screen, int desktop ) const
+    {
+    wlr_box area, root;
+    memset( &area, 0, sizeof( area ));
+    if( screen < 0 || screen >= (int) outputs.count())
+        return area;
+    wlr_output_layout_get_box( output_layout, const_cast< QPtrList< Output >& >( outputs ).at( screen )->output, &area );
+    wlr_output_layout_get_box( output_layout, NULL, &root );
+    for( QPtrListIterator< View > it( views ); it.current(); ++it )
+        {
+        View* v = it.current();
+        if( v->mapped && !v->minimized && v->hasStrut() && ( v->isOnAllDesktops() || v->desktop == desktop ))
+            applyStrut( v->k3_strut, root, area );
+        }
+    return area;
+    }
+
+wlr_box Server::workArea( int desktop ) const
+    {
+    wlr_box root;
+    wlr_output_layout_get_box( output_layout, NULL, &root );
+    wlr_box area = root;
+    for( QPtrListIterator< View > it( views ); it.current(); ++it )
+        {
+        View* v = it.current();
+        if( v->mapped && !v->minimized && v->hasStrut() && ( v->isOnAllDesktops() || v->desktop == desktop ))
+            applyStrut( v->k3_strut, root, area );
+        }
+    return area;
+    }
+
+wlr_box Server::workAreaFor( View* v ) const
+    {
+    int screen = v != NULL && v->mapped ? screenOf( v ) : pointerScreen();
+    wlr_box area = workArea( screen, desktops.current( screen ));
+    if( area.width <= 0 || area.height <= 0 )
+        return outputArea( v );
+    return area;
+    }
+
+void Server::updateWorkAreas()
+    {
+    QStringList areas;
+    for( int i = 0; i < (int) outputs.count(); ++i )
+        {
+        wlr_box a = workArea( i, desktops.current( i ));
+        areas.append( QString( "%1 %2,%3 %4x%5" ).arg( i ).arg( a.x ).arg( a.y ).arg( a.width ).arg( a.height ));
+        }
+    if( areas == logged_areas )
+        return;
+    for( int i = 0; i < (int) areas.count(); ++i )
+        if( i >= (int) logged_areas.count() || areas[ i ] != logged_areas[ i ] )
+            log( "WORKAREA %s", areas[ i ].latin1());
+    logged_areas = areas;
+    // maximized windows follow (KWin: checkWorkspacePosition())
+    for( QPtrListIterator< View > it( views ); it.current(); ++it )
+        {
+        View* v = it.current();
+        if( !v->mapped || !v->maximized || v->toplevel->current.fullscreen )
+            continue;
+        int bl = 0, br = 0, bt = 0, bb = 0;
+        if( v->decoration != NULL )
+            v->decoration->borders( bl, br, bt, bb );
+        wlr_box area = workAreaFor( v );
+        wlr_box client = { area.x + bl, area.y + bt, area.width - bl - br, area.height - bt - bb };
+        wlr_box g = v->geometry();
+        if( g.x != client.x || g.y != client.y || g.width != client.width || g.height != client.height )
+            v->setGeometry( client );
+        }
+    }
+
 // KWin's placement, the part that needs no rules yet (stage F2): the
 // position the application asked for (X11: USPosition), kept on the
 // screen; a dialog centred on its main window; a splash centred; the rest
@@ -1198,7 +1356,7 @@ wlr_box Server::outputArea( View* v ) const
 // taken (KWin's Smart placement comes with the rest of F2)
 void Server::place( View* v )
     {
-    wlr_box area = outputArea( NULL );
+    wlr_box area = workAreaFor( NULL );
     const wlr_box& g = v->toplevel->base->geometry;
     int bl, bt, br, bb;
     v->frameExtents( bl, bt, br, bb );
@@ -1216,10 +1374,16 @@ void Server::place( View* v )
         {
         fx = v->k3_x;
         fy = v->k3_y;
-        area = outputArea( NULL );
         wlr_output* o = wlr_output_layout_output_at( output_layout, fx + fw / 2.0, fy + fh / 2.0 );
-        if( o != NULL )
-            wlr_output_layout_get_box( output_layout, o, &area );
+        int screen = o != NULL ? outputIndex( o ) : -1;
+        if( screen >= 0 )
+            area = workArea( screen, desktops.current( screen ));
+        if( area.width <= 0 || area.height <= 0 )
+            {
+            area = outputArea( NULL );
+            if( o != NULL )
+                wlr_output_layout_get_box( output_layout, o, &area );
+            }
         log( "PLACE %d %d,%d (application)", v->id, fx, fy );
         }
     else if( parent != NULL && v->k3_type != KDE3_TOPLEVEL_V1_WINDOW_TYPE_SPLASH )
@@ -1272,7 +1436,7 @@ void Server::place( View* v )
 
 void Server::showWindowMenu( View* v, int x, int y )
     {
-    if( internals == NULL || v == NULL )
+    if( internals == NULL || v == NULL || v->isSpecial())
         return;
     if( window_menu == NULL )
         window_menu = new WindowMenu( this );
@@ -1282,6 +1446,8 @@ void Server::showWindowMenu( View* v, int x, int y )
 
 static void setLayer( View* v, wlr_scene_tree* layer )
     {
+    if( v->isSpecial()) // KWin: desktops and docks keep their layers
+        return;
     if( v->frame->node.parent != layer )
         wlr_scene_node_reparent( &v->frame->node, layer );
     wlr_scene_node_raise_to_top( &v->frame->node );
@@ -1357,7 +1523,7 @@ void Server::tabBoxStart( bool forward )
     // (with desktops: the windows on the desktops shown, as KWin's "shown
     // on their monitors")
     for( QPtrListIterator< View > it( focus_chain ); it.current(); ++it )
-        if( it.current()->mapped && isOnShownDesktop( it.current()))
+        if( it.current()->mapped && !it.current()->isSpecial() && isOnShownDesktop( it.current()))
             tabbox_list.append( it.current());
     if( tabbox_list.isEmpty())
         return;
@@ -1503,15 +1669,41 @@ void Server::viewMapped( View* v )
     views.removeRef( v );
     views.prepend( v );
     v->updateDecoration();
-    // the layer the application asked for (Qt: WStyle_StaysOnTop)
-    if( v->k3_states & KDE3_TOPLEVEL_V1_STATE_KEEP_ABOVE )
-        setKeepAbove( v, true );
-    else if( v->k3_states & KDE3_TOPLEVEL_V1_STATE_KEEP_BELOW )
-        setKeepBelow( v, true );
-    if( v->x == 0 && v->y == 0 )
-        place( v );
-    // a new window goes to the desktop its output shows (KWin), or to all
-    v->desktop = ( v->k3_states & KDE3_TOPLEVEL_V1_STATE_STICKY ) ? -1 : desktops.current( screenOf( v ));
+    if( v->isSpecial())
+        {
+        // KWin: the desktop window below everything (DesktopLayer), docks
+        // above the normal windows (DockLayer); both on all desktops, where
+        // the application put them (a desktop window without a position:
+        // on the output under the pointer)
+        wlr_scene_tree* layer = v->isDesktop() ? background_tree : dock_tree;
+        if( v->frame->node.parent != layer )
+            wlr_scene_node_reparent( &v->frame->node, layer );
+        wlr_scene_node_raise_to_top( &v->frame->node );
+        const wlr_box& g = v->toplevel->base->geometry;
+        if( v->k3_has_position )
+            {
+            v->setPosition( v->k3_x - g.x, v->k3_y - g.y );
+            log( "PLACE %d %d,%d (application)", v->id, v->k3_x, v->k3_y );
+            }
+        else if( v->isDesktop() && v->x == 0 && v->y == 0 )
+            {
+            wlr_box o = outputArea( NULL );
+            v->setPosition( o.x - g.x, o.y - g.y );
+            }
+        v->desktop = -1;
+        }
+    else
+        {
+        // the layer the application asked for (Qt: WStyle_StaysOnTop)
+        if( v->k3_states & KDE3_TOPLEVEL_V1_STATE_KEEP_ABOVE )
+            setKeepAbove( v, true );
+        else if( v->k3_states & KDE3_TOPLEVEL_V1_STATE_KEEP_BELOW )
+            setKeepBelow( v, true );
+        if( v->x == 0 && v->y == 0 )
+            place( v );
+        // a new window goes to the desktop its output shows (KWin), or to all
+        v->desktop = ( v->k3_states & KDE3_TOPLEVEL_V1_STATE_STICKY ) ? -1 : desktops.current( screenOf( v ));
+        }
     updateVisibility( v );
     // the id kde3_wm_v1 knows it by (KWin::WindowInfo of its own windows)
     if( v->k3 != NULL && wl_resource_get_version( v->k3 ) >= KDE3_TOPLEVEL_V1_WINDOW_ID_SINCE_VERSION )
@@ -1522,7 +1714,11 @@ void Server::viewMapped( View* v )
     wlr_box g = v->geometry();
     log( "MAP %d %d,%d %dx%d app_id=%s title=%s", v->id, g.x, g.y, g.width, g.height,
         v->appId().utf8().data(), v->title().utf8().data());
-    focusView( v );
+    if( v->hasStrut())
+        updateWorkAreas();
+    // KWin gives no focus to a desktop, a dock or a notification when they map
+    if( !v->isSpecial() && v->k3_type != KDE3_TOPLEVEL_V1_WINDOW_TYPE_NOTIFICATION )
+        focusView( v );
     }
 
 void Server::viewUnmapped( View* v )
@@ -1537,6 +1733,8 @@ void Server::viewUnmapped( View* v )
     if( pending_move_view == v )
         pending_move_view = NULL;
     log( "UNMAP %d", v->id );
+    if( v->hasStrut())
+        updateWorkAreas(); // (without it: unmapped already)
     if( grab_view == v )
         {
         grab_mode = GrabNone;
@@ -1807,7 +2005,7 @@ void Server::setCursorName( const char* name )
 
 void Server::beginInteractive( View* v, bool move, uint32_t edges )
     {
-    if( !v->mapped || v->toplevel->current.maximized || v->toplevel->current.fullscreen )
+    if( !v->mapped || v->isSpecial() || v->toplevel->current.maximized || v->toplevel->current.fullscreen )
         return;
     focusView( v );
     if( internals != NULL )
@@ -1825,7 +2023,7 @@ void Server::beginInteractive( View* v, bool move, uint32_t edges )
 
 void Server::pendingMove( View* v )
     {
-    if( !v->mapped || v->maximized || v->toplevel->current.fullscreen )
+    if( !v->mapped || v->isSpecial() || v->maximized || v->toplevel->current.fullscreen )
         return;
     pending_move_view = v;
     pending_x = cursor->x;
@@ -2087,7 +2285,7 @@ void Server::maximize( View* v, bool on )
         }
     if( on )
         {
-        wlr_box area = outputArea( v );
+        wlr_box area = workAreaFor( v );
         wlr_box client = { area.x + bl, area.y + bt, area.width - bl - br, area.height - bt - bb };
         v->setGeometry( client );
         }

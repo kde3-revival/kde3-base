@@ -34,13 +34,15 @@ WmWindowState::WmWindowState()
     : pid( 0 ), type( 0 ), states( 0 ), desktop( 0 ), transient_for( 0 )
     {
     memset( geometry, 0, sizeof( geometry ));
+    memset( strut, 0, sizeof( strut ));
     }
 
 bool WmWindowState::operator==( const WmWindowState& o ) const
     {
     return title == o.title && app_id == o.app_id && pid == o.pid && type == o.type
         && states == o.states && desktop == o.desktop && transient_for == o.transient_for
-        && memcmp( geometry, o.geometry, sizeof( geometry )) == 0;
+        && memcmp( geometry, o.geometry, sizeof( geometry )) == 0
+        && memcmp( strut, o.strut, sizeof( strut )) == 0;
     }
 
 WmRootState::WmRootState()
@@ -243,7 +245,7 @@ static void wmBind( wl_client* client, void* data, uint32_t version, uint32_t id
 Kde3Wm::Kde3Wm( Server* s )
     : server( s )
     {
-    global = wl_global_create( s->display, &kde3_wm_v1_interface, 1, this, wmBind );
+    global = wl_global_create( s->display, &kde3_wm_v1_interface, 2, this, wmBind );
     }
 
 Kde3Wm::~Kde3Wm()
@@ -305,8 +307,11 @@ void Kde3Wm::viewGone( View* v )
 QPtrList< View > Kde3Wm::listed() const
     {
     QPtrList< View > ret;
-    wlr_scene_tree* layers[ 3 ] = { server->below_tree, server->windows_tree, server->above_tree };
-    for( int i = 0; i < 3; ++i )
+    // KWin's layers, bottom first: desktop (with the outputs' backgrounds),
+    // below, normal, dock, above
+    wlr_scene_tree* layers[ 5 ] = { server->background_tree, server->below_tree, server->windows_tree,
+        server->dock_tree, server->above_tree };
+    for( int i = 0; i < 5; ++i )
         {
         wlr_scene_node* node;
         wl_list_for_each( node, &layers[ i ]->children, link )
@@ -351,6 +356,7 @@ WmWindowState Kde3Wm::stateOf( View* v ) const
     s.geometry[ 2 ] = g.width;
     s.geometry[ 3 ] = g.height;
     v->frameExtents( s.geometry[ 4 ], s.geometry[ 5 ], s.geometry[ 6 ], s.geometry[ 7 ] );
+    memcpy( s.strut, v->k3_strut, sizeof( s.strut ));
     if( v->toplevel->parent != NULL && v->toplevel->parent->base->data != NULL )
         {
         wlr_scene_tree* t = static_cast< wlr_scene_tree* >( v->toplevel->parent->base->data );
@@ -380,6 +386,11 @@ WmRootState Kde3Wm::rootState() const
     QPtrList< View > l = listed();
     for( QPtrListIterator< View > it( l ); it.current(); ++it )
         r.stacking.append( it.current()->id );
+    for( int d = 1; d <= r.count; ++d )
+        {
+        wlr_box a = server->workArea( d );
+        r.areas << a.x << a.y << a.width << a.height;
+        }
     return r;
     }
 
@@ -404,6 +415,10 @@ void Kde3Wm::sendWindow( WmWindow* w, const WmWindowState& s, bool all )
             s.geometry[ 4 ], s.geometry[ 5 ], s.geometry[ 6 ], s.geometry[ 7 ] );
     if( all || s.transient_for != o.transient_for )
         kde3_window_v1_send_transient_for( r, s.transient_for );
+    if( wl_resource_get_version( r ) >= KDE3_WINDOW_V1_STRUT_SINCE_VERSION
+        && ( all || memcmp( s.strut, o.strut, sizeof( s.strut )) != 0 ))
+        kde3_window_v1_send_strut( r, s.strut[ 0 ], s.strut[ 1 ], s.strut[ 2 ], s.strut[ 3 ], s.strut[ 4 ],
+            s.strut[ 5 ], s.strut[ 6 ], s.strut[ 7 ], s.strut[ 8 ], s.strut[ 9 ], s.strut[ 10 ], s.strut[ 11 ] );
     kde3_window_v1_send_done( r );
     w->sent = s;
     }
@@ -445,7 +460,7 @@ void Kde3Wm::flushClient( WmClient* c )
         if( w == NULL )
             {
             wl_resource* r = wl_resource_create( wl_resource_get_client( c->resource ),
-                &kde3_window_v1_interface, 1, 0 );
+                &kde3_window_v1_interface, wl_resource_get_version( c->resource ), 0 );
             if( r == NULL )
                 {
                 wl_client_post_no_memory( wl_resource_get_client( c->resource ));
@@ -489,6 +504,19 @@ void Kde3Wm::flushClient( WmClient* c )
             ids.append( int( *it ));
         sendArray( c->resource, ids, kde3_wm_v1_send_stacking_order );
         }
+    if( wl_resource_get_version( c->resource ) >= KDE3_WM_V1_WORK_AREA_SINCE_VERSION )
+        for( int d = 1; d <= r.count; ++d )
+            {
+            int i = ( d - 1 ) * 4;
+            bool same = !all && i + 3 < int( o.areas.count());
+            for( int k = 0; same && k < 4; ++k )
+                same = r.areas[ i + k ] == o.areas[ i + k ];
+            if( same )
+                continue;
+            kde3_wm_v1_send_work_area( c->resource, d, r.areas[ i ], r.areas[ i + 1 ], r.areas[ i + 2 ],
+                r.areas[ i + 3 ] );
+            changed = true;
+            }
     if( all || r.count != o.count || r.names != o.names || r.current != o.current || r.screens != o.screens
         || r.active != o.active || r.stacking != o.stacking )
         changed = true;

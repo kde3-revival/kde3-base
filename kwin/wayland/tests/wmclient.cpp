@@ -26,7 +26,7 @@ static void out( const QString& s )
 }
 
 WmClient::WmClient()
-    : own( NULL ), prepared( NULL )
+    : own( NULL ), prepared( NULL ), dock( NULL ), desk( NULL )
 {
     module = new KWinModule( this );
     connect( module, SIGNAL( windowAdded( WId )), SLOT( added( WId )));
@@ -37,6 +37,8 @@ WmClient::WmClient()
     connect( module, SIGNAL( numberOfDesktopsChanged( int )), SLOT( count( int )));
     connect( module, SIGNAL( desktopNamesChanged()), SLOT( names()));
     connect( module, SIGNAL( stackingOrderChanged()), SLOT( stacking()));
+    connect( module, SIGNAL( workAreaChanged()), SLOT( workArea()));
+    connect( module, SIGNAL( strutChanged()), SLOT( strut()));
     notifier = new QSocketNotifier( 0, QSocketNotifier::Read, this );
     connect( notifier, SIGNAL( activated( int )), SLOT( input()));
     out( QString( "READY %1 windows" ).arg( module->windows().count()));
@@ -124,6 +126,35 @@ void WmClient::command( const QString& line )
         KWin::setState( prepared->winId(), NET::SkipTaskbar | NET::KeepAbove );
         prepared->show();
         KWin::setOnDesktop( prepared->winId(), a[ 1 ].toInt());
+    } else if( c == "dock" && a.count() > 4 ) {
+        int x = a[ 1 ].toInt(), y = a[ 2 ].toInt(), dw = a[ 3 ].toInt(), dh = a[ 4 ].toInt();
+        delete dock;
+        dock = new QLabel( "dock", NULL );
+        dock->setCaption( "wmclient dock" );
+        KWin::setType( dock->winId(), NET::Dock );
+        KWin::setOnAllDesktops( dock->winId(), true );
+        dock->setGeometry( x, y, dw, dh );
+        KWin::setExtendedStrut( dock->winId(), 0, 0, 0, 0, 0, 0, 0, 0, 0, dh, x, x + dw - 1 );
+        dock->show();
+    } else if( c == "dockstrut" && a.count() > 1 ) {
+        if( dock != NULL )
+            KWin::setExtendedStrut( dock->winId(), 0, 0, 0, 0, 0, 0, 0, 0, 0, a[ 1 ].toInt(), dock->x(),
+                dock->x() + dock->width() - 1 );
+    } else if( c == "dockhide" ) {
+        if( dock != NULL )
+            dock->hide();
+    } else if( c == "desk" ) {
+        delete desk;
+        desk = new QLabel( "desktop", NULL );
+        desk->setCaption( "wmclient desktop" );
+        KWin::setType( desk->winId(), NET::Desktop );
+        desk->resize( 1280, 720 );
+        desk->show();
+    } else if( c == "workarea" && a.count() > 1 ) {
+        int d = a[ 1 ].toInt();
+        QRect r = module->workArea( d ), x = module->workArea( QValueList<WId>(), d );
+        out( QString( "WORKAREA %1 %2,%3 %4x%5" ).arg( d ).arg( r.x()).arg( r.y()).arg( r.width()).arg( r.height()));
+        out( QString( "WORKAREAX %1 %2,%3 %4x%5" ).arg( d ).arg( x.x()).arg( x.y()).arg( x.width()).arg( x.height()));
     } else if( c == "ownhide" ) {
         if( own != NULL )
             own->hide();
@@ -155,7 +186,8 @@ static int pidOf( WId w )
 QString WmClient::describe( WId w )
 {
     KWin::WindowInfo info = KWin::windowInfo( w, NET::WMState | NET::WMWindowType | NET::WMName
-        | NET::WMDesktop | NET::WMPid | NET::XAWMState | NET::WMGeometry, NET::WM2WindowClass );
+        | NET::WMDesktop | NET::WMPid | NET::XAWMState | NET::WMGeometry | NET::WMStrut,
+        NET::WM2WindowClass | NET::WM2ExtendedStrut );
     if( !info.valid( true ))
         return QString( "%1 invalid" ).arg( w );
     QRect g = info.geometry();
@@ -165,7 +197,10 @@ QString WmClient::describe( WId w )
         .arg( info.isMinimized() ? 1 : 0 ).arg( info.mappingState() == NET::Visible ? 1 : 0 )
         .arg( pidOf( w )).arg( QString( info.windowClassClass()))
         + QString( " geom=%1,%2 %3x%4 \"%5\"" )
-        .arg( g.x()).arg( g.y()).arg( g.width()).arg( g.height()).arg( info.name());
+        .arg( g.x()).arg( g.y()).arg( g.width()).arg( g.height()).arg( info.name())
+        + QString( " strut=%1,%2,%3,%4" ).arg( info.extendedStrut().left_width )
+        .arg( info.extendedStrut().right_width ).arg( info.extendedStrut().top_width )
+        .arg( info.extendedStrut().bottom_width );
 }
 
 void WmClient::list()
@@ -194,6 +229,8 @@ void WmClient::current( int d ) { out( QString( "CURRENTCHANGED %1" ).arg( d ));
 void WmClient::count( int n ) { out( QString( "COUNTCHANGED %1" ).arg( n )); }
 void WmClient::names() { out( "NAMESCHANGED" ); }
 void WmClient::stacking() { out( "STACKINGCHANGED" ); }
+void WmClient::workArea() { out( "WORKAREACHANGED" ); }
+void WmClient::strut() { out( "STRUTCHANGED" ); }
 
 int main( int argc, char** argv )
 {

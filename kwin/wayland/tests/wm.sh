@@ -18,7 +18,7 @@ mkdir -p "$RUN/home/.kde3" "$RUN/tmp" "$RUN/var"; chmod 700 "$RUN/tmp" "$RUN/var
 export XDG_RUNTIME_DIR=$RUN XKB_DEFAULT_LAYOUT=ro LANG=ro_RO.UTF-8 LC_ALL=ro_RO.UTF-8
 export HOME=$RUN/home KDEHOME=$RUN/home/.kde3 KDETMP=$RUN/tmp KDEVARTMP=$RUN/var
 unset DISPLAY WAYLAND_DISPLAY SESSION_MANAGER
-rm -f "$OUT"/wltest*.out "$OUT"/wm.out "$OUT"/wm.err "$OUT"/kwl.log
+rm -f "$OUT"/*.png "$OUT"/wltest*.out "$OUT"/wm.out "$OUT"/wm.err "$OUT"/kwl.log
 WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=2 \
   KWIN_WAYLAND_CONTROL=$RUN/ctl "$KWL" > "$OUT/kwl.log" 2>&1 &
 KPID=$!
@@ -34,6 +34,7 @@ waitfor() {
   return 1
 }
 last() { grep -E "$1" "$OUT/kwl.log" | tail -1; }
+shot() { c shot "$OUT/$1.png"; waitfor "$OUT/kwl.log" "SHOT $OUT/$1.png"; }
 # a command to the client; its answer ends with the line after it (WM: END for list)
 N=0
 w() { echo "$*" >&3; sleep "${W:-0.4}"; }
@@ -134,6 +135,38 @@ check "its type (Utility) and states (SkipTaskbar, KeepAbove) listed" \
   "list && win 3 | grep -q ' d=4 .* t=8 .*\"wmclient prepared\"' && [ \$(( \$(win 3 | sed 's/.* s=\\([0-9]*\\) .*/\\1/') & 96 )) -eq 96 ]"
 check "kwin_wayland keeps it above" "waitfor '$OUT/kwl.log' 'KWL: KEEPABOVE 3 1'"
 
+# ---- a panel (dock) and its strut: the work area
+w dock 0 680 1280 40
+check "a dock maps where it asked, without a decoration, without the focus" \
+  "waitfor '$OUT/kwl.log' 'KWL: MAP 4 0,680 1280x40 ' && ! grep -q 'KWL: FOCUS 4' '$OUT/kwl.log' && seen 'WM: ADDED 4'"
+check "its strut: KWL: WORKAREA of the first output" "waitfor '$OUT/kwl.log' 'KWL: WORKAREA 0 0,0 1280x680'"
+check "the second output keeps its work area" "! sed -n '/KWL: MAP 4 /,\$p' '$OUT/kwl.log' | grep -q 'KWL: WORKAREA 1 '"
+check "listed: on all desktops, type Dock, its strut" \
+  "list && win 4 | grep -q ' d=-1 .* t=2 .*\"wmclient dock\" strut=0,0,0,40$'"
+w workarea 1
+check "KWinModule::workArea(1): the layout less the strut (_NET_WORKAREA)" \
+  "seen 'WM: WORKAREA 1 0,0 2560x680' && seen 'WM: WORKAREAX 1 0,0 2560x680'"
+check "workAreaChanged(), strutChanged()" "seen 'WM: WORKAREACHANGED' && seen 'WM: STRUTCHANGED'"
+w states 1 set max
+check "a window maximized on the first output stays above the dock" \
+  "waitfor '$OUT/kwl.log' 'KWL: MAXIMIZE 1 1' && list && win 1 | awk '{ for( i = 1; i <= NF; ++i ) if( \$i ~ /^geom=/ ) { split( substr( \$i, 6 ), p, \",\" ); y = p[ 2 ]; split( \$( i + 1 ), q, \"x\" ); h = q[ 2 ] } } END { exit !( y > 0 && y + h <= 680 && h > 600 ) }'"
+shot dock
+w dockstrut 60
+check "the strut changes: the maximized window follows" \
+  "waitfor '$OUT/kwl.log' 'KWL: WORKAREA 0 0,0 1280x660' && sleep 0.3 && list && win 1 | awk '{ for( i = 1; i <= NF; ++i ) if( \$i ~ /^geom=/ ) { split( substr( \$i, 6 ), p, \",\" ); y = p[ 2 ]; split( \$( i + 1 ), q, \"x\" ); h = q[ 2 ] } } END { exit !( y + h <= 660 && h > 580 ) }'"
+w states 1 clear max
+w dockhide
+check "the dock hidden: the whole output again, windowRemoved(4)" \
+  "waitfor '$OUT/kwl.log' 'KWL: WORKAREA 0 0,0 1280x720' && seen 'WM: REMOVED 4'"
+
+# ---- the desktop window (kdesktop)
+w desk
+check "a desktop window maps on the output, at the bottom, without the focus" \
+  "waitfor '$OUT/kwl.log' 'KWL: MAP 5 0,0 1280x720 ' && ! grep -q 'KWL: FOCUS 5' '$OUT/kwl.log' && list && root 'STACK 5 ' && win 5 | grep -q ' d=-1 .* t=1 '"
+shot desk
+c key alt+Tab
+check "not in the tab box" "! grep -q 'KWL: TABBOX 5' '$OUT/kwl.log'"
+
 # ---- the second output
 c move 1920 360; c key ctrl+F2
 # (as _NET_CURRENT_DESKTOP with KWin's desktops per monitor on X11: the
@@ -143,7 +176,7 @@ check "Ctrl+F2 on the second output: currentDesktop() follows it (2)" \
 
 # ---- closed
 c click 640 360; c key alt+F4
-check "window 1 closed: windowRemoved(1)" "seen 'WM: REMOVED 1' && list && root 'STACK 3$'"
+check "window 1 closed: windowRemoved(1)" "seen 'WM: REMOVED 1' && list && root 'STACK 5 3$'"
 check "no window active: 3 is on a desktop not shown" "root 'ACTIVE 0$' && ! sed -n '/KWL: UNMAP 1\$/,\$p' '$OUT/kwl.log' | grep -q 'KWL: FOCUS 3'"
 check "window 3 is not minimized (isMinimized(): Iconic without Hidden)" "win 3 | grep -q ' min=0 vis=0 '"
 

@@ -46,6 +46,7 @@ struct WmWindowState
     int desktop;
     int geometry[ 8 ]; // x, y, width, height, frame left, top, right, bottom
     uint32_t transient_for;
+    int strut[ 12 ]; // _NET_WM_STRUT_PARTIAL (kde3_window_v1 version 2)
     };
 
 // one kde3_window_v1
@@ -68,6 +69,7 @@ struct WmRootState
     QValueList< int > screens; // x, y, width, height, desktop per output
     uint32_t active;
     QValueList< uint32_t > stacking;
+    QValueList< int > areas; // x, y, width, height per desktop (_NET_WORKAREA)
     };
 
 // one kde3_wm_v1
