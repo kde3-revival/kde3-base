@@ -17,6 +17,7 @@ mkfifo "$RUN/ctl" "$RUN/wm"
 mkdir -p "$RUN/home/.kde3" "$RUN/tmp" "$RUN/var"; chmod 700 "$RUN/tmp" "$RUN/var"
 export XDG_RUNTIME_DIR=$RUN XKB_DEFAULT_LAYOUT=ro LANG=ro_RO.UTF-8 LC_ALL=ro_RO.UTF-8
 export HOME=$RUN/home KDEHOME=$RUN/home/.kde3 KDETMP=$RUN/tmp KDEVARTMP=$RUN/var
+. "$(dirname "$0")/qtrc.sh"; kwl_qtrc "$HOME"
 unset DISPLAY WAYLAND_DISPLAY SESSION_MANAGER
 rm -f "$OUT"/*.png "$OUT"/wltest*.out "$OUT"/wm.out "$OUT"/wm.err "$OUT"/kwl.log
 WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=2 \

@@ -14,6 +14,7 @@ mkfifo "$RUN/ctl"
 mkdir -p "$RUN/home/.kde3" "$RUN/tmp" "$RUN/var"; chmod 700 "$RUN/tmp" "$RUN/var"
 export XDG_RUNTIME_DIR=$RUN XKB_DEFAULT_LAYOUT=ro LANG=ro_RO.UTF-8 LC_ALL=ro_RO.UTF-8
 export HOME=$RUN/home KDEHOME=$RUN/home/.kde3 KDETMP=$RUN/tmp KDEVARTMP=$RUN/var
+. "$(dirname "$0")/qtrc.sh"; kwl_qtrc "$HOME"
 unset DISPLAY WAYLAND_DISPLAY
 rm -f "$OUT"/*.png "$OUT"/wltest*.out "$OUT"/kwl.log
 WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=1 \
@@ -57,8 +58,10 @@ c click $((X + 140)) $((Y - 14)) right
 M=$(grep 'KWL: INTERNAL MAP [0-9]* popup ' "$OUT/kwl.log" | tail -1 | awk '{print $6, $7}' | tr ',x' '  ')
 set -- $M
 # items (KWin's order): Advanced, To Desktop (more than one desktop), Move,
-# Resize, Minimize, Maximize, -, Close; about 26 px each
-c click $(( $1 + 40 )) $(( $2 + 4 + 5 * 26 + 12 ))
+# Resize, Minimize, Maximize, -, Close: seven rows, a separator and the
+# frame (Plastik with Sans Serif 10: 22 px a row)
+IH=$(( $4 / 7 ))
+c click $(( $1 + 40 )) $(( $2 + 2 + 5 * IH + IH / 2 ))
 check "Maximize from the menu (mouse)" "waitfor '$OUT/kwl.log' 'KWL: MAXIMIZE 1 1'"
 c key alt+F3
 check "Alt+F3 opens the menu" "waitfor '$OUT/kwl.log' 'KWL: WINDOWMENU 1 0,25'"
