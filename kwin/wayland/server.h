@@ -38,6 +38,7 @@ License. See the file "COPYING" for the exact licensing terms.
 #include <qptrlist.h>
 #include <qstring.h>
 #include <qcstring.h>
+#include <qmap.h>
 
 #include "wlr.h"
 #include "screendesktops.h"
@@ -180,6 +181,13 @@ class View
         bool minimized;
         wlr_box restore; // the geometry before maximize/fullscreen
         bool has_restore;
+        // KWin's ScreenHome: where it lived before its output went away
+        // (geometries relative to the output's top left corner); empty id:
+        // none.  It goes back when the output returns, unless the user moved
+        // it meanwhile
+        QString home_id;
+        wlr_box home_geometry, home_restore;
+        bool home_has_restore, home_maximized, home_fullscreen, home_user_moved;
         int pending_move_x, pending_move_y; // a position to apply when the size arrives (resize from left/top)
         uint32_t pending_edges;
     private:
@@ -257,6 +265,16 @@ class Server : public QObject
         void popupGone( Popup* p );
         void keyboardDestroyed( Keyboard* k );
         void outputDestroyed( Output* o );
+        // hotplug: the windows follow the outputs (KWin's updateScreens())
+        void outputsChanged();
+        void leaveOutput( View* v, const QString& id, const wlr_box& from, const wlr_box& to );
+        void returnHome( View* v, const wlr_box& output );
+        // geometry() g (window geometry) moved inside the output box m, the
+        // frame with it; maximized and full screen windows refitted there
+        void placeInside( View* v, wlr_box g, const wlr_box& m );
+        void refit( View* v );
+        QMap< QString, wlr_box > output_boxes; // by identity, the last layout
+        QCString test_serial; // "output add WxH ID": the next output's serial (its identity)
         // false: not a compositor shortcut, the client gets the key
         bool handleShortcut( uint32_t modifiers, xkb_keysym_t sym );
         void focusView( View* v );

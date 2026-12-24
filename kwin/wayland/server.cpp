@@ -76,6 +76,9 @@ void Output::requestState( void* data )
     const wlr_output_event_request_state* event = static_cast< const wlr_output_event_request_state* >( data );
     wlr_output_commit_state( output, event->state );
     updateBackground();
+    // another size (a nested backend's window resized): the layout changed
+    server->outputsChanged();
+    server->updateWorkAreas();
     }
 
 // KDE 3's default desktop colour, under the windows of the output
@@ -105,7 +108,8 @@ View::View( Server* s, wlr_xdg_toplevel* t )
       decoration( 0 ), maximized( false ), last_w( 0 ), last_h( 0 ), k3( 0 ), k3_has_position( false ),
       k3_x( 0 ), k3_y( 0 ), k3_type( 0 ), k3_states( 0 ), desktop( 1 ), keep_above( false ), keep_below( false ),
       x( 0 ), y( 0 ), mapped( false ),
-      minimized( false ), has_restore( false ), pending_move_x( 0 ), pending_move_y( 0 ),
+      minimized( false ), has_restore( false ), home_has_restore( false ), home_maximized( false ),
+      home_fullscreen( false ), home_user_moved( false ), pending_move_x( 0 ), pending_move_y( 0 ),
       pending_edges( 0 )
     {
     memset( &restore, 0, sizeof( restore ));
@@ -265,6 +269,11 @@ void View::commit( void* )
         if( decoration != NULL )
             decoration->layout();
         sendGeometry();
+        if( mapped )
+            {
+            wlr_box b = geometry();
+            server->log( "SIZE %d %d,%d %dx%d", id, b.x, b.y, b.width, b.height );
+            }
         }
     }
 
@@ -950,6 +959,8 @@ void Server::aboutToBlock()
     wl_display_flush_clients( display );
     }
 
+static QString outputId( wlr_output* o );
+
 void Server::newOutput( void* data )
     {
     outputAdded( static_cast< wlr_output* >( data ));
@@ -957,6 +968,9 @@ void Server::newOutput( void* data )
 
 void Server::outputAdded( wlr_output* o )
     {
+    if( !test_serial.isEmpty() && o->serial == NULL )
+        o->serial = strdup( test_serial.data()); // (wlroots frees it)
+    test_serial = QCString();
     wlr_output_init_render( o, allocator, renderer );
     wlr_output_state state;
     wlr_output_state_init( &state );
@@ -974,25 +988,223 @@ void Server::outputAdded( wlr_output* o )
     wlr_scene_output_layout_add_output( scene_layout, lo, out->scene_output );
     out->updateBackground();
     log( "OUTPUT %s %dx%d", o->name, o->width, o->height );
+    outputsChanged();
     updateOutputIds();
     }
 
 void Server::outputDestroyed( Output* o )
     {
+    log( "OUTPUT GONE %s", o->output->name );
+    // out of the scene and the layout now, before the windows move: a
+    // surface entering the output during its destroy signal would stay on
+    // its bind signal (wlr_output_finish() asserts); wlroots' own listeners
+    // may come later
+    if( o->scene_output != NULL )
+        wlr_scene_output_destroy( o->scene_output );
+    o->scene_output = NULL;
+    wlr_output_layout_remove( output_layout, o->output );
     outputs.remove( o ); // deletes it
+    outputsChanged();
     updateOutputIds();
+    }
+
+/*
+ The outputs changed (hotplug), KWin's Workspace::updateScreens():
+ - a window on an output that moved in the layout (wlroots' automatic
+   layout closes the gap of one gone) moves with it;
+ - the windows of an output gone go to the first output left, at the same
+   place relative to it (kept inside), maximized or full screen there if
+   they were, keeping their desktop, and remember their home (the output's
+   identity, the place: leaveOutput());
+ - an output back: the windows whose home it is go back, unless the user
+   moved them meanwhile (returnHome()).
+ The desktop and the docks follow the outputs themselves (kdesktop, kicker:
+ Qt's QDesktopWidget::resized()).  Zero outputs: nothing moves, the last
+ layout stays known.
+*/
+void Server::outputsChanged()
+    {
+    QMap< QString, wlr_box > boxes;
+    for( QPtrListIterator< Output > it( outputs ); it.current(); ++it )
+        {
+        wlr_box b;
+        wlr_output_layout_get_box( output_layout, it.current()->output, &b );
+        boxes[ outputId( it.current()->output ) ] = b;
+        log( "LAYOUT %s %d,%d %dx%d", it.current()->output->name, b.x, b.y, b.width, b.height );
+        }
+    if( boxes.isEmpty())
+        return;
+    const QMap< QString, wlr_box > old = output_boxes;
+    output_boxes = boxes;
+    wlr_box first;
+    wlr_output_layout_get_box( output_layout, outputs.getFirst()->output, &first );
+    for( QPtrListIterator< View > it( views ); it.current(); ++it )
+        {
+        View* v = it.current();
+        if( !v->mapped || v->isSpecial() || isGrabbed( v ))
+            continue; // (the one being moved: where the user takes it)
+        // its output in the old layout: the one showing most of it
+        wlr_box g = v->geometry();
+        QString from;
+        long best = 0;
+        for( QMap< QString, wlr_box >::ConstIterator o = old.begin(); o != old.end(); ++o )
+            {
+            wlr_box i, ob = o.data();
+            if( !wlr_box_intersection( &i, &g, &ob ))
+                continue;
+            long area = long( i.width ) * i.height;
+            if( area > best )
+                {
+                best = area;
+                from = o.key();
+                }
+            }
+        if( !v->home_id.isEmpty() && boxes.contains( v->home_id ) && v->home_id != from )
+            {
+            returnHome( v, boxes[ v->home_id ] );
+            continue;
+            }
+        if( from.isEmpty())
+            continue;
+        if( !boxes.contains( from ))
+            {
+            leaveOutput( v, from, old[ from ], first );
+            continue;
+            }
+        const wlr_box& was = old[ from ];
+        const wlr_box& now = boxes[ from ];
+        if( was.x == now.x && was.y == now.y && was.width == now.width && was.height == now.height )
+            continue;
+        // its output moved in the layout (or has another size): with it
+        g.x += now.x - was.x;
+        g.y += now.y - was.y;
+        if( v->has_restore )
+            {
+            v->restore.x += now.x - was.x;
+            v->restore.y += now.y - was.y;
+            }
+        placeInside( v, g, now );
+        log( "OUTPUTMOVE %d %d,%d", v->id, v->geometry().x, v->geometry().y );
+        }
+    }
+
+void Server::leaveOutput( View* v, const QString& id, const wlr_box& from, const wlr_box& to )
+    {
+    wlr_box g = v->geometry();
+    if( v->home_id.isEmpty()) // (else it left its home before: that one stays)
+        {
+        v->home_id = id;
+        v->home_geometry = g;
+        v->home_geometry.x -= from.x;
+        v->home_geometry.y -= from.y;
+        v->home_has_restore = v->has_restore;
+        v->home_restore = v->restore;
+        v->home_restore.x -= from.x;
+        v->home_restore.y -= from.y;
+        v->home_maximized = v->maximized;
+        v->home_fullscreen = v->toplevel->current.fullscreen;
+        v->home_user_moved = false;
+        }
+    g.x += to.x - from.x;
+    g.y += to.y - from.y;
+    if( v->has_restore )
+        {
+        v->restore.x += to.x - from.x;
+        v->restore.y += to.y - from.y;
+        }
+    placeInside( v, g, to );
+    log( "LEFTOUTPUT %d %s %d,%d", v->id, id.utf8().data(), v->geometry().x, v->geometry().y );
+    }
+
+void Server::returnHome( View* v, const wlr_box& output )
+    {
+    const bool moved = v->home_user_moved;
+    const QString id = v->home_id;
+    v->home_id = QString::null;
+    if( moved )
+        {
+        log( "HOMEFORGOTTEN %d", v->id );
+        return; // the user put it where it is
+        }
+    if( v->home_has_restore )
+        {
+        v->restore = v->home_restore;
+        v->restore.x += output.x;
+        v->restore.y += output.y;
+        v->has_restore = true;
+        }
+    wlr_box g = v->home_geometry;
+    g.x += output.x;
+    g.y += output.y;
+    placeInside( v, g, output );
+    log( "HOME %d %s %d,%d", v->id, id.utf8().data(), v->geometry().x, v->geometry().y );
+    }
+
+void Server::placeInside( View* v, wlr_box g, const wlr_box& m )
+    {
+    int l, t, r, b;
+    v->frameExtents( l, t, r, b );
+    // the frame inside the output: smaller if larger (not below the
+    // client's minimum size), else its top left corner inside
+    wlr_box f = { g.x - l, g.y - t, g.width + l + r, g.height + t + b };
+    const wlr_xdg_toplevel_state& st = v->toplevel->current;
+    if( f.width > m.width )
+        f.width = QMAX( m.width, st.min_width + l + r );
+    if( f.height > m.height )
+        f.height = QMAX( m.height, st.min_height + t + b );
+    if( f.x + f.width > m.x + m.width )
+        f.x = m.x + m.width - f.width;
+    if( f.x < m.x )
+        f.x = m.x;
+    if( f.y + f.height > m.y + m.height )
+        f.y = m.y + m.height - f.height;
+    if( f.y < m.y )
+        f.y = m.y;
+    wlr_box c = { f.x + l, f.y + t, f.width - l - r, f.height - t - b };
+    wlr_box now = v->geometry();
+    if( c.width == now.width && c.height == now.height )
+        {
+        const wlr_box& sg = v->toplevel->base->geometry;
+        v->setPosition( c.x - sg.x, c.y - sg.y );
+        }
+    else
+        v->setGeometry( c );
+    refit( v );
+    }
+
+// a maximized or full screen window gets that geometry of its output again
+void Server::refit( View* v )
+    {
+    if( v->toplevel->current.fullscreen )
+        {
+        wlr_box area = outputArea( v );
+        wlr_xdg_toplevel_set_size( v->toplevel, area.width, area.height );
+        v->setPosition( area.x, area.y );
+        }
+    else if( v->maximized )
+        {
+        int bl = 0, br = 0, bt = 0, bb = 0;
+        if( v->decoration != NULL )
+            v->decoration->borders( bl, br, bt, bb );
+        wlr_box area = workAreaFor( v );
+        wlr_box client = { area.x + bl, area.y + bt, area.width - bl - br, area.height - bt - bb };
+        v->setGeometry( client );
+        }
     }
 
 // KWin's monitor identities (EDID: make, model, serial), else the name
 static QString outputId( wlr_output* o )
     {
     if( o->serial != NULL && *o->serial )
-        return QString( "%1 %2 %3" ).arg( o->make ? o->make : "" ).arg( o->model ? o->model : "" ).arg( o->serial );
+        return QString( "%1 %2 %3" ).arg( o->make ? o->make : "" ).arg( o->model ? o->model : "" ).arg( o->serial )
+            .simplifyWhiteSpace();
     return QString::fromLatin1( o->name );
     }
 
 void Server::updateOutputIds()
     {
+    if( outputs.isEmpty())
+        return; // zero outputs: the desktops of the old ones stay known
     QStringList ids, lost, added;
     for( QPtrListIterator< Output > it( outputs ); it.current(); ++it )
         ids.append( outputId( it.current()->output ));
@@ -2172,6 +2384,8 @@ void Server::endInteractive( bool cancel )
             wlr_xdg_toplevel_set_resizing( v->toplevel, false );
         wlr_box g = cancel ? grab_geometry : v->geometry();
         log( "GEOM %d %d,%d %dx%d", v->id, g.x, g.y, g.width, g.height );
+        if( !cancel && !v->home_id.isEmpty())
+            v->home_user_moved = true; // it stays where the user put it
         viewScreenChanged( v, from );
         }
     processMotion( now());
@@ -2439,6 +2653,12 @@ static uint32_t buttonCode( const QCString& name )
     return BTN_LEFT;
     }
 
+static void findHeadless( wlr_backend* b, void* data )
+    {
+    if( wlr_backend_is_headless( b ))
+        *static_cast< wlr_backend** >( data ) = b;
+    }
+
 void Server::runCommand( const QCString& line )
     {
     QCString cmd = line, args;
@@ -2451,8 +2671,21 @@ void Server::runCommand( const QCString& line )
     QStringList a = QStringList::split( ' ', QString::fromUtf8( args ));
     if( cmd == "shot" && !outputs.isEmpty())
         {
+        // shot FILE [OUTPUT]: the first output's, or that one's
         Output* o = outputs.getFirst();
-        o->shot = args.stripWhiteSpace();
+        if( a.count() >= 2 )
+            {
+            o = NULL;
+            for( QPtrListIterator< Output > it( outputs ); it.current(); ++it )
+                if( a[ 1 ] == it.current()->output->name )
+                    o = it.current();
+            if( o == NULL )
+                {
+                log( "ERROR shot: no output %s", a[ 1 ].latin1());
+                return;
+                }
+            }
+        o->shot = a.count() >= 2 ? QCString( a[ 0 ].local8Bit()) : args.stripWhiteSpace();
         wlr_damage_ring_add_whole( &o->scene_output->damage_ring );
         wlr_output_schedule_frame( o->output );
         }
@@ -2520,6 +2753,32 @@ void Server::runCommand( const QCString& line )
             execl( "/bin/sh", "/bin/sh", "-c", args.data(), (char*) NULL );
             _exit( 127 );
             }
+        }
+    else if( cmd == "output" && a.count() >= 2 && a[ 0 ] == "add" )
+        {
+        // hotplug for the tests: a headless output (WIDTHxHEIGHT)
+        int w = a[ 1 ].section( 'x', 0, 0 ).toInt(), h = a[ 1 ].section( 'x', 1, 1 ).toInt();
+        wlr_backend* headless = NULL;
+        if( wlr_backend_is_headless( backend ))
+            headless = backend;
+        else if( wlr_backend_is_multi( backend ))
+            wlr_multi_for_each_backend( backend, findHeadless, &headless );
+        // a monitor plugged in again has its identity again (EDID): ID
+        test_serial = a.count() >= 3 ? QCString( a[ 2 ].latin1()) : QCString();
+        if( headless == NULL || w <= 0 || h <= 0 || wlr_headless_add_output( headless, w, h ) == NULL )
+            log( "ERROR output add: %s", line.data());
+        test_serial = QCString();
+        }
+    else if( cmd == "output" && a.count() >= 2 && a[ 0 ] == "remove" )
+        {
+        Output* gone = NULL;
+        for( QPtrListIterator< Output > it( outputs ); it.current(); ++it )
+            if( a[ 1 ] == it.current()->output->name )
+                gone = it.current();
+        if( gone != NULL )
+            wlr_output_destroy( gone->output );
+        else
+            log( "ERROR output remove: no %s", a[ 1 ].latin1());
         }
     else if( cmd == "quit" )
         qApp->quit();
