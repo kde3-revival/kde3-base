@@ -1,0 +1,148 @@
+#!/bin/bash
+# kwin_wayland with KDE's shell (stage F2): kdesktop (the desktop window)
+# and kicker (a dock with a strut: its panel, K menu, pager and taskbar)
+# of a KDE built for Wayland, natively on one headless output, with
+# wltest as the window in the taskbar.  The panel's work area, the
+# taskbar's click (minimize, restore), its window menu (maximize, close),
+# the pager's desktops, the K menu with the keyboard while the window
+# stays active (KWin: a click on a dock does not take the focus, its menu
+# grabs the keyboard), the desktop window taking the focus on a click.
+# The KDE environment is a throw-away one (HOME, KDEHOME, KDETMP,
+# KDEVARTMP; kdesktop starts dcopserver, kdeinit, klauncher and kded).
+#
+#   shell.sh KWIN_WAYLAND WLTEST KDE_PREFIX OUTDIR
+# KDE_PREFIX: kicker and kdesktop built for Wayland (kde3-kdebase's
+# wayland-runtime); it comes first in PATH and KDEDIRS (the caller's
+# KDEDIRS after it, LD_LIBRARY_PATH as the caller sets it).
+set -u
+KWL=$1 WLTEST=$2 PREFIX=$3 OUT=$4
+mkdir -p "$OUT"; OUT=$(cd "$OUT" && pwd)
+RUN=$(mktemp -d "${TMPDIR:-/tmp}/ksh.XXXXXX")
+mkfifo "$RUN/ctl"
+mkdir -p "$RUN/home/.kde3" "$RUN/tmp" "$RUN/var"; chmod 700 "$RUN/tmp" "$RUN/var"
+export XDG_RUNTIME_DIR=$RUN XKB_DEFAULT_LAYOUT=ro LANG=ro_RO.UTF-8 LC_ALL=ro_RO.UTF-8
+export HOME=$RUN/home KDEHOME=$RUN/home/.kde3 KDETMP=$RUN/tmp KDEVARTMP=$RUN/var
+export KDEDIRS=$PREFIX${KDEDIRS:+:$KDEDIRS} PATH=$PREFIX/bin:$PATH
+export KDE_DEBUG=1 # no crash dialog: a crash shows as a window gone
+. "$(dirname "$0")/qtrc.sh"; kwl_qtrc "$HOME"
+unset DISPLAY WAYLAND_DISPLAY SESSION_MANAGER KDE_FULL_SESSION
+rm -f "$OUT"/*.png "$OUT"/*.log "$OUT"/*.out
+WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=1 \
+  KWIN_WAYLAND_CONTROL=$RUN/ctl "$KWL" > "$OUT/kwl.log" 2>&1 &
+KPID=$!
+cleanup() {
+  kill $KPID 2>/dev/null; wait $KPID 2>/dev/null
+  # what kdesktop started in this environment
+  for p in $(pgrep -u "$(id -u)" 'kdeinit|dcopserver|klauncher|kded|kicker|kdesktop|kio'); do
+    { tr '\0' '\n' < /proc/$p/environ; } 2>/dev/null | grep -qx "KDETMP=$RUN/tmp" && kill $p 2>/dev/null
+  done
+  sleep 0.5; rm -rf "$RUN"
+}
+trap cleanup EXIT
+
+FAILS=0
+pass() { echo "PASS $*"; }
+fail() { echo "FAIL $*"; FAILS=$((FAILS + 1)); }
+check() { if eval "$2"; then pass "$1"; else fail "$1"; fi; }
+c() { timeout 3 sh -c "echo '$*' > '$RUN/ctl'"; sleep "${W:-0.4}"; }
+# waitfor FILE REGEXP [TENTHS]
+waitfor() {
+  for _ in $(seq "${3:-50}"); do grep -qE "$2" "$1" 2>/dev/null && return 0; sleep 0.1; done
+  return 1
+}
+last() { grep -E "$1" "$OUT/kwl.log" | tail -1; }
+count() { grep -cE "$1" "$OUT/kwl.log"; }
+shot() { c shot "$OUT/$1.png"; waitfor "$OUT/kwl.log" "SHOT $OUT/$1.png"; }
+
+waitfor "$OUT/kwl.log" "STARTED" || { echo "FAIL kwin_wayland does not start"; cat "$OUT/kwl.log"; exit 1; }
+c move 640 360
+
+# ---- kdesktop (its first start builds the sycoca: slow)
+c exec "kdesktop > $OUT/kdesktop.log 2>&1"
+check "kdesktop maps its desktop window over the whole output" \
+  "waitfor '$OUT/kwl.log' 'KWL: MAP [0-9]+ 0,0 1280x720 app_id=kdesktop ' 300"
+D=$(last 'app_id=kdesktop ' | awk '{print $3}')
+check "on all desktops, without the focus" \
+  "waitfor '$OUT/kwl.log' 'KWL: WM DESKTOP $D -1' && ! grep -q 'KWL: FOCUS $D\$' '$OUT/kwl.log'"
+sleep 2
+shot desktop
+
+# ---- kicker
+c exec "kicker > $OUT/kicker.log 2>&1"
+check "kicker maps its panel at the bottom" \
+  "waitfor '$OUT/kwl.log' 'KWL: MAP [0-9]+ 0,[0-9]+ 1280x[0-9]+ app_id=kicker ' 300"
+K=$(last 'app_id=kicker ' | awk '{print $3}')
+KY=$(last 'app_id=kicker ' | awk '{print $4}' | cut -d, -f2)
+KH=$(last 'app_id=kicker ' | awk '{print $5}' | cut -dx -f2)
+check "the panel ends at the bottom edge ($KY + $KH = 720)" "[ \$(( KY + KH )) -eq 720 ]"
+check "its strut reserves the bottom $KH pixels: the work area above it" \
+  "last 'KWL: STRUT $K ' | grep -q ' 0 0 0 $KH\$' && last 'KWL: WORKAREA 0 ' | grep -q ' 0,0 1280x$KY\$'"
+sleep 3
+check "the panel keeps its place and size (its own strut does not shrink its room)" \
+  "[ \$(count 'KWL: MOVED $K ') -eq 0 ] && last 'KWL: STRUT $K ' | grep -q ' 0 0 0 $KH\$'"
+check "a dock does not take the focus when it maps" "! grep -q 'KWL: FOCUS $K\$' '$OUT/kwl.log'"
+shot panel
+
+# ---- a window in the taskbar (the default panel: K menu, 2 buttons, the
+# pager 2x2, the taskbar from x 300, the clock)
+TY=$(( KY + 12 ))       # the upper row of the panel
+c exec "QT3_PLATFORM=wayland $WLTEST > $OUT/wltest.out 2>&1"
+check "a window maps and takes the focus" "waitfor '$OUT/kwl.log' 'KWL: FOCUS [0-9]+\$'"
+A=$(last 'KWL: FOCUS ' | awk '{print $3}')
+sleep 2
+shot window
+c click 390 $TY
+check "a click on its taskbar button minimizes the active window" \
+  "waitfor '$OUT/kwl.log' 'KWL: MINIMIZE $A\$'"
+check "the click did not give the panel the focus" "! grep -q 'KWL: FOCUS $K\$' '$OUT/kwl.log'"
+c click 390 $TY
+check "another click shows it again and activates it" \
+  "waitfor '$OUT/kwl.log' 'KWL: WM ACTIVATE $A\$' && waitfor '$OUT/kwl.log' 'KWL: VISIBLE $A 1\$'"
+
+# ---- the K menu: the keyboard while the window stays active
+P0=$(count 'KWL: POPUP KEYBOARD')
+c click 22 $(( KY + KH / 2 ))
+check "the K menu opens and grabs the keyboard" "sleep 1; [ \$(count 'KWL: POPUP KEYBOARD') -gt $P0 ]"
+c key Down; c key Down
+shot kmenu
+check "the window stays the active one" "last 'KWL: FOCUS ' | grep -q 'FOCUS $A\$'"
+c key Escape
+sleep 1
+shot kmenu-closed
+
+# ---- the pager
+c click 269 $TY
+check "the pager shows desktop 2 (the window hides)" \
+  "waitfor '$OUT/kwl.log' 'KWL: WM CURRENT 2\$' && waitfor '$OUT/kwl.log' 'KWL: VISIBLE $A 0\$'"
+c click 228 $TY
+check "and desktop 1 again (the window shows)" \
+  "waitfor '$OUT/kwl.log' 'KWL: WM CURRENT 1\$' && waitfor '$OUT/kwl.log' 'KWL: VISIBLE $A 1\$'"
+
+# ---- the taskbar's window menu: maximize (above the panel), close
+c click 390 $TY right
+sleep 1
+shot taskmenu
+# Advanced, To Desktop, Move, Resize, Minimize, Maximize, Shade, -, Close
+c click 355 615
+check "Maximize from the taskbar's menu: the window fills the work area" \
+  "waitfor '$OUT/kwl.log' 'KWL: MAXIMIZE $A 1\$'"
+sleep 1
+shot maximized
+c click 390 $TY right
+sleep 1
+c click 341 661
+check "Close from the taskbar's menu closes the window" \
+  "waitfor '$OUT/kwl.log' 'KWL: WM CLOSE $A\$' && waitfor '$OUT/kwl.log' 'KWL: UNMAP $A\$'"
+
+# ---- the desktop window takes the focus on a click (KWin), the panel never
+c click 640 360
+check "a click on the desktop gives it the focus" "waitfor '$OUT/kwl.log' 'KWL: FOCUS $D\$'"
+sleep 1
+check "kdesktop and kicker are still there" \
+  "! grep -qE 'KWL: UNMAP ($D|$K)\$' '$OUT/kwl.log'"
+shot end
+
+c key ctrl+alt+BackSpace
+grep -E 'KWL: ERROR' "$OUT/kwl.log" && fail "errors in kwl.log"
+echo "FAILS: $FAILS"
+exit $((FAILS != 0))
