@@ -392,6 +392,13 @@ void ExtensionManager::saveContainerConfig()
 
 void ExtensionManager::configurationChanged()
 {
+    // the screens may have changed (Kicker::slotDesktopResized() ends up
+    // here): the mirrors of the screens that are gone are hidden first, so
+    // that the other panels do not make room for them (a mirror on a
+    // screen gone counts as on the first one), and deleted from the event
+    // loop, not while this signal is delivered
+    hideStaleMirrors();
+
     if (m_mainPanel)
     {
         m_mainPanel->readConfig();
@@ -408,10 +415,6 @@ void ExtensionManager::configurationChanged()
         (*it)->readConfig();
     }
 
-    // the screens may have changed (Kicker::slotDesktopResized() ends up
-    // here): the mirrors of the screens that are gone are hidden now and
-    // deleted from the event loop, not while this signal is delivered
-    hideStaleMirrors();
     for (MirrorMap::iterator it = m_mirrors.begin(); it != m_mirrors.end(); ++it)
     {
         if ((*it).panel->isVisible())
@@ -612,8 +615,9 @@ bool ExtensionManager::shouldExclude(int XineramaScreen,
         return true;
     }
 
-    if (!exclude->reserveStrut())
+    if (!exclude->reserveStrut() || exclude->isHidden())
     {
+        // (a hidden one: a mirror of a screen gone, it reserves nothing)
         return true;
     }
 
