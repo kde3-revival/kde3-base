@@ -39,9 +39,17 @@ WmClient::WmClient()
     connect( module, SIGNAL( stackingOrderChanged()), SLOT( stacking()));
     connect( module, SIGNAL( workAreaChanged()), SLOT( workArea()));
     connect( module, SIGNAL( strutChanged()), SLOT( strut()));
+#ifdef KWL_HAVE_SCREEN_DESKTOPS
+    connect( module, SIGNAL( screenDesktopsChanged()), SLOT( screens()));
+#endif
     notifier = new QSocketNotifier( 0, QSocketNotifier::Read, this );
     connect( notifier, SIGNAL( activated( int )), SLOT( input()));
     out( QString( "READY %1 windows" ).arg( module->windows().count()));
+#ifdef KWL_HAVE_SCREEN_DESKTOPS
+    out( "SCREENAPI 1" );
+#else
+    out( "SCREENAPI 0" ); // kdelibs before 3.5.11
+#endif
 }
 
 void WmClient::input()
@@ -108,6 +116,12 @@ void WmClient::command( const QString& line )
             KWin::clearState( w, stateOf( a[ 3 ] ));
     } else if( c == "current" && a.count() > 1 )
         KWin::setCurrentDesktop( a[ 1 ].toInt());
+#ifdef KWL_HAVE_SCREEN_DESKTOPS
+    else if( c == "screen" && a.count() > 3 )
+        KWin::setScreenDesktop( a[ 1 ].toInt(), QPoint( a[ 2 ].toInt(), a[ 3 ].toInt()));
+    else if( c == "screenat" && a.count() > 2 )
+        out( QString( "SCREENAT %1" ).arg( module->screenDesktop( QPoint( a[ 1 ].toInt(), a[ 2 ].toInt()))));
+#endif
     else if( c == "name" && a.count() > 2 )
         module->setDesktopName( a[ 1 ].toInt(), a[ 2 ] );
     else if( c == "own" ) {
@@ -218,6 +232,15 @@ void WmClient::list()
         n += " [" + module->desktopName( i ) + "]";
     out( QString( "DESKTOPS %1 %2%3" ).arg( module->numberOfDesktops()).arg( module->currentDesktop()).arg( n ));
     out( QString( "KWIN %1 %2" ).arg( KWin::numberOfDesktops()).arg( KWin::currentDesktop()));
+#ifdef KWL_HAVE_SCREEN_DESKTOPS
+    // KWinModule::screenDesktops(): x,y wxh=desktop per monitor
+    QString sd;
+    QValueList< QPair< QRect, int > > sds = module->screenDesktops();
+    for( QValueList< QPair< QRect, int > >::ConstIterator it = sds.begin(); it != sds.end(); ++it )
+        sd += QString( " %1,%2 %3x%4=%5" ).arg(( *it ).first.x()).arg(( *it ).first.y())
+            .arg(( *it ).first.width()).arg(( *it ).first.height()).arg(( *it ).second );
+    out( "SCREENS" + sd );
+#endif
     out( "END" );
 }
 
@@ -231,6 +254,7 @@ void WmClient::names() { out( "NAMESCHANGED" ); }
 void WmClient::stacking() { out( "STACKINGCHANGED" ); }
 void WmClient::workArea() { out( "WORKAREACHANGED" ); }
 void WmClient::strut() { out( "STRUTCHANGED" ); }
+void WmClient::screens() { out( "SCREENSCHANGED" ); }
 
 int main( int argc, char** argv )
 {

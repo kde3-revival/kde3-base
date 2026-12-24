@@ -57,6 +57,7 @@ private slots:
     void stacking();
     void workArea();
     void strut();
+    void screens();
 private:
     void command( const QString& line );
     void list();

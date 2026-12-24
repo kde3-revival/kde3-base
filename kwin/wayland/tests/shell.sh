@@ -1,10 +1,12 @@
 #!/bin/bash
 # kwin_wayland with KDE's shell (stage F2): kdesktop (the desktop window)
 # and kicker (a dock with a strut: its panel, K menu, pager and taskbar)
-# of a KDE built for Wayland, natively on one headless output, with
+# of a KDE built for Wayland, natively on two headless outputs (desktops
+# per monitor, the panel on the first one), with
 # wltest as the window in the taskbar.  The panel's work area, the
 # taskbar's click (minimize, restore), its window menu (maximize, close),
-# the pager's desktops, the K menu with the keyboard while the window
+# the pager's desktops (its monitor's: KWin::setScreenDesktop(), not
+# changed by the other monitor's), the K menu with the keyboard while the window
 # stays active (KWin: a click on a dock does not take the focus, its menu
 # grabs the keyboard), the desktop window taking the focus on a click.
 # The KDE environment is a throw-away one (HOME, KDEHOME, KDETMP,
@@ -27,7 +29,7 @@ export KDE_DEBUG=1 # no crash dialog: a crash shows as a window gone
 . "$(dirname "$0")/qtrc.sh"; kwl_qtrc "$HOME"
 unset DISPLAY WAYLAND_DISPLAY SESSION_MANAGER KDE_FULL_SESSION
 rm -f "$OUT"/*.png "$OUT"/*.log "$OUT"/*.out
-WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=1 \
+WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=2 \
   KWIN_WAYLAND_CONTROL=$RUN/ctl "$KWL" > "$OUT/kwl.log" 2>&1 &
 KPID=$!
 cleanup() {
@@ -53,6 +55,11 @@ waitfor() {
 last() { grep -E "$1" "$OUT/kwl.log" | tail -1; }
 count() { grep -cE "$1" "$OUT/kwl.log"; }
 shot() { c shot "$OUT/$1.png"; waitfor "$OUT/kwl.log" "SHOT $OUT/$1.png"; }
+# same X0 Y0 X1 Y1 A B: the box is the same in the shots A and B (the first output)
+same() { python3 -I -c "
+import sys; from PIL import Image, ImageChops
+a, b = (Image.open('$OUT/%s.png' % n).convert('RGB').crop(($1, $2, $3, $4)) for n in ('$5', '$6'))
+sys.exit(ImageChops.difference(a, b).getbbox() is not None)"; }
 
 waitfor "$OUT/kwl.log" "STARTED" || { echo "FAIL kwin_wayland does not start"; cat "$OUT/kwl.log"; exit 1; }
 c move 640 360
@@ -110,13 +117,32 @@ c key Escape
 sleep 1
 shot kmenu-closed
 
-# ---- the pager
+# ---- the pager: its monitor's desktop (the pager 2x2 at x 208-290)
 c click 269 $TY
-check "the pager shows desktop 2 (the window hides)" \
-  "waitfor '$OUT/kwl.log' 'KWL: WM CURRENT 2\$' && waitfor '$OUT/kwl.log' 'KWL: VISIBLE $A 0\$'"
+check "the pager shows desktop 2 on its monitor (the window hides)" \
+  "waitfor '$OUT/kwl.log' 'KWL: WM OUTPUTDESKTOP 0 2\$' && waitfor '$OUT/kwl.log' 'KWL: DESKTOP 0 2\$' && waitfor '$OUT/kwl.log' 'KWL: VISIBLE $A 0\$'"
+check "the other monitor keeps its desktop" "! grep -q 'KWL: DESKTOP 1 ' '$OUT/kwl.log'"
 c click 228 $TY
 check "and desktop 1 again (the window shows)" \
-  "waitfor '$OUT/kwl.log' 'KWL: WM CURRENT 1\$' && waitfor '$OUT/kwl.log' 'KWL: VISIBLE $A 1\$'"
+  "waitfor '$OUT/kwl.log' 'KWL: DESKTOP 0 1\$' && waitfor '$OUT/kwl.log' 'KWL: VISIBLE $A 1\$'"
+c move 640 360 # (not hovering the pager)
+sleep 1
+shot pager-1
+# its monitor on 3 by the keyboard: the pager follows (screenDesktopsChanged())
+c key ctrl+F3
+check "Ctrl+F3 on the pager's monitor: the pager shows desktop 3" \
+  "waitfor '$OUT/kwl.log' 'KWL: DESKTOP 0 3\$' && sleep 1 && shot pager-3 && ! same 205 $KY 295 720 pager-1 pager-3"
+# the other monitor on 2, switched last (no window active): currentDesktop() 2
+c move 1920 360; c key ctrl+F2
+check "Ctrl+F2 on the second monitor: desktop 2 there" "waitfor '$OUT/kwl.log' 'KWL: DESKTOP 1 2\$'"
+c move 640 360
+sleep 1
+shot pager-2
+check "the pager still shows its monitor's desktop (3, not the current 2)" \
+  "same 205 $KY 295 720 pager-3 pager-2"
+c move 1920 360; c key ctrl+F1; c move 640 360; c key ctrl+F1
+check "both monitors on 1 again: the window shows" \
+  "waitfor '$OUT/kwl.log' 'KWL: DESKTOP 1 1\$' && waitfor '$OUT/kwl.log' 'KWL: DESKTOP 0 1\$' && [ \"\$(last 'VISIBLE $A ')\" = 'KWL: VISIBLE $A 1' ]"
 
 # ---- the taskbar's window menu: maximize (above the panel), close
 c click 390 $TY right

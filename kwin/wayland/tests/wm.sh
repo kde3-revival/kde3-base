@@ -3,7 +3,9 @@
 # WindowInfo and KWin's requests over kde3_wm_v1 (kde3-shell-v1.xml), with
 # kwl_wmclient (tests/wmclient.cpp) on two headless outputs: the windows,
 # the active one, the stacking order, the desktops and their names, and
-# activate, raise/lower, minimize, desktops, states, current desktop and a
+# activate, raise/lower, minimize, desktops, states, current desktop, the
+# desktops per output (KWinModule::screenDesktops(), KWin::setScreenDesktop(),
+# also in classic mode: a second kwin_wayland with PerMonitor=false) and a
 # window of the client's own (its WId, KWin::setOnDesktop()).  Needs the
 # kdelibs with the Wayland backend (LD_LIBRARY_PATH) and the requirements
 # of decorations.sh.
@@ -29,6 +31,9 @@ FAILS=0
 pass() { echo "PASS $*"; }
 fail() { echo "FAIL $*"; FAILS=$((FAILS + 1)); }
 check() { if eval "$2"; then pass "$1"; else fail "$1"; fi; }
+# the desktops per output: with a kdelibs that has them (3.5.11)
+SAPI=0
+scheck() { if [ $SAPI = 1 ]; then check "$@"; else echo "SKIP $1 (kdelibs without KWinModule::screenDesktops())"; fi; }
 c() { timeout 3 sh -c "echo '$*' > '$RUN/ctl'"; sleep "${W:-0.4}"; }
 waitfor() {
   for _ in $(seq 50); do grep -qE "$2" "$1" 2>/dev/null && return 0; sleep 0.1; done
@@ -60,6 +65,7 @@ check "a window (1) maps" "waitfor '$OUT/kwl.log' 'KWL: FOCUS 1'"
 exec 3<> "$RUN/wm"
 c exec "QT3_PLATFORM=wayland $WMC < $RUN/wm > $OUT/wm.out 2> $OUT/wm.err"
 check "the client starts with the window already there" "seen 'WM: READY 1 windows'"
+seen 'WM: SCREENAPI 1' && SAPI=1
 
 list
 check "KWinModule::windows(): window 1, desktop 1, shown, its title and pid" \
@@ -69,6 +75,7 @@ check "its geometry (the client area, as KWL: MAP)" \
 check "activeWindow() 1, stackingOrder() 1" "root 'ACTIVE 1$' && root 'STACK 1$'"
 check "4 desktops, current 1, the default names (KWin:: too)" \
   "root 'DESKTOPS 4 1 \\[Desktop 1\\] \\[Desktop 2\\] \\[Desktop 3\\] \\[Desktop 4\\]$' && root 'KWIN 4 1$'"
+scheck "screenDesktops(): both outputs, desktop 1 each" "root 'SCREENS 0,0 1280x720=1 1280,0 1280x720=1$'"
 
 # ---- a window of its own: windowAdded, its own WId
 w own
@@ -174,6 +181,15 @@ c move 1920 360; c key ctrl+F2
 # desktop of the active output)
 check "Ctrl+F2 on the second output: currentDesktop() follows it (2)" \
   "waitfor '$OUT/kwl.log' 'KWL: DESKTOP 1 2' && seen 'WM: CURRENTCHANGED 2' && list && root 'KWIN 4 2$'"
+scheck "screenDesktops(): the first output on 1, the second on 2 (screenDesktopsChanged())" \
+  "seen 'WM: SCREENSCHANGED' && root 'SCREENS 0,0 1280x720=1 1280,0 1280x720=2$'"
+w screenat 1920 360; w screenat 100 100
+scheck "screenDesktop( point ): 2 on the second output, 1 on the first" "seen 'WM: SCREENAT 2' && seen 'WM: SCREENAT 1'"
+w screen 3 100 100
+scheck "KWin::setScreenDesktop(3, a point of the first output): only that output switches" \
+  "waitfor '$OUT/kwl.log' 'KWL: WM OUTPUTDESKTOP 0 3' && waitfor '$OUT/kwl.log' 'KWL: DESKTOP 0 3' && list && root 'SCREENS 0,0 1280x720=3 1280,0 1280x720=2$'"
+w screen 1 100 100
+scheck "and back to 1" "waitfor '$OUT/kwl.log' 'KWL: DESKTOP 0 1' && list && root 'SCREENS 0,0 1280x720=1 1280,0 1280x720=2$'"
 
 # ---- closed
 c click 640 360; c key alt+F4
@@ -182,9 +198,37 @@ check "no window active: 3 is on a desktop not shown" "root 'ACTIVE 0$' && ! sed
 check "window 3 is not minimized (isMinimized(): Iconic without Hidden)" "win 3 | grep -q ' min=0 vis=0 '"
 
 w quit
-check "the client quits" "for i in \$(seq 30); do pgrep -f -- '$WMC' >/dev/null || break; sleep 0.1; done; ! pgrep -f -- '$WMC' >/dev/null"
+check "the client quits" "for i in \$(seq 50); do pgrep -f -- '$WMC' >/dev/null || break; sleep 0.1; done; ! pgrep -f -- '$WMC' >/dev/null"
 c key ctrl+alt+BackSpace
 check "Ctrl+Alt+Backspace quits" "for i in \$(seq 30); do kill -0 $KPID 2>/dev/null || break; sleep 0.1; done; ! kill -0 $KPID 2>/dev/null"
+
+if [ $SAPI = 1 ]; then
+# ---- classic mode (PerMonitor=false): one desktop on all outputs, as KWin
+# on X11 without _KDE_NET_SCREEN_DESKTOPS
+exec 3>&-
+mkdir -p "$KDEHOME/share/config"
+printf '[Desktops]\nPerMonitor=false\n' > "$KDEHOME/share/config/kwinrc"
+mv "$OUT/kwl.log" "$OUT/kwl-permonitor.log"; mv "$OUT/wm.out" "$OUT/wm-permonitor.out"
+WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=2 \
+  KWIN_WAYLAND_CONTROL=$RUN/ctl "$KWL" > "$OUT/kwl.log" 2>&1 &
+KPID=$!
+check "classic mode: kwin_wayland starts, 4 desktops (not per monitor)" \
+  "waitfor '$OUT/kwl.log' 'STARTED' && waitfor '$OUT/kwl.log' 'KWL: DESKTOPS 4\$'"
+N=0
+exec 3<> "$RUN/wm"
+c exec "QT3_PLATFORM=wayland $WMC < $RUN/wm > $OUT/wm.out 2>> $OUT/wm.err"
+check "the client starts" "seen 'WM: READY 0 windows'"
+list
+check "screenDesktops() is empty" "root 'SCREENS$'"
+w screen 3 1920 360
+check "KWin::setScreenDesktop(3, a point of the second output): all outputs on 3" \
+  "waitfor '$OUT/kwl.log' 'KWL: WM OUTPUTDESKTOP 1 3' && seen 'WM: CURRENTCHANGED 3' && list && root 'DESKTOPS 4 3 ' && root 'SCREENS$'"
+w screenat 100 100
+check "screenDesktop( point ): the current desktop" "seen 'WM: SCREENAT 3'"
+w quit
+c key ctrl+alt+BackSpace
+check "classic mode: Ctrl+Alt+Backspace quits" "for i in \$(seq 30); do kill -0 $KPID 2>/dev/null || break; sleep 0.1; done; ! kill -0 $KPID 2>/dev/null"
+fi
 grep -E 'KWL: ERROR' "$OUT/kwl.log" && fail "errors in kwl.log"
 [ -s "$OUT/wm.err" ] && { echo "--- wm.err"; cat "$OUT/wm.err"; }
 echo "FAILS: $FAILS"

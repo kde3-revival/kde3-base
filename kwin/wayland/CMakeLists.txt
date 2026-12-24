@@ -69,3 +69,19 @@ kde3_add_executable(kwl_wmclient
     KDE3::kdecore
 )
 target_include_directories(kwl_wmclient PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+# kdelibs' desktops per monitor (KWinModule::screenDesktops(), 3.5.11): the
+# client tests them where kdelibs has them
+include(CheckCXXSourceCompiles)
+include(CMakePushCheckState)
+cmake_push_check_state(RESET)
+set(CMAKE_REQUIRED_LIBRARIES KDE3::kdecore)
+set(CMAKE_REQUIRED_QUIET TRUE)
+check_cxx_source_compiles("
+#include <kwin.h>
+#include <kwinmodule.h>
+int main() { KWinModule* m = 0; KWin::setScreenDesktop( 1, QPoint()); return m->screenDesktops().count(); }
+" KWL_HAVE_SCREEN_DESKTOPS)
+cmake_pop_check_state()
+if(KWL_HAVE_SCREEN_DESKTOPS)
+  target_compile_definitions(kwl_wmclient PRIVATE KWL_HAVE_SCREEN_DESKTOPS)
+endif()
