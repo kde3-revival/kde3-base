@@ -91,7 +91,8 @@ check "a program starts through klauncher" "waitfor '$LOG' 'KWL: MAP [0-9]+ .*ti
 sleep 1; WP=$(named wltest | head -1)
 check "it can reach the session manager (SESSION_MANAGER)" "envof $WP | grep -q '^SESSION_MANAGER=.'"
 # the autostart's tray programs (korgac, kbluetooth: KSystemTray) when
-# they run: no system tray on Wayland yet, their icons are not windows
+# they run: their icons are not windows (StatusNotifierItems on the
+# session bus, none here: tray.sh)
 sleep 2
 for t in korgac kbluetooth; do
   [ -n "$(named $t)" ] && check "$t's tray icon is not a window of its own" "! grep -qE 'KWL: MAP [0-9]+ .*app_id=$t ' '$LOG'"

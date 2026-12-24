@@ -64,6 +64,18 @@ target_include_directories(kwin_wayland PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
 install(PROGRAMS startkde-wayland DESTINATION ${KDE3_BIN_INSTALL_DIR})
 install(FILES kde3-wayland.desktop DESTINATION ${KDE3_DATA_ROOT_INSTALL_DIR}/wayland-sessions)
 
+# test client of tests/tray.sh: a KSystemTray icon (on Wayland kdelibs'
+# StatusNotifierItem, in kicker's system tray); not installed
+kde3_add_executable(kwl_trayclient
+  NO_INSTALL
+  SOURCES
+    tests/trayclient.cpp
+  MOC
+    tests/trayclient.h
+  LINK
+    KDE3::kdeui
+)
+
 # test client of tests/wm.sh: KWinModule and KWin::WindowInfo on
 # kwin_wayland (kde3_wm_v1); not installed
 kde3_add_executable(kwl_wmclient
