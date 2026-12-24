@@ -31,6 +31,7 @@ export KDEDIRS=$PREFIX${KDEDIRS:+:$KDEDIRS} PATH=$PREFIX/bin:$PATH
 export KDE_DEBUG=1 # no crash dialog: a crash shows as a window gone
 . "$(dirname "$0")/qtrc.sh"; kwl_qtrc "$HOME"
 unset DISPLAY WAYLAND_DISPLAY SESSION_MANAGER KDE_FULL_SESSION
+. "$(dirname "$0")/bus.sh"; kwl_bus "$RUN" # DCOP
 rm -f "$OUT"/*.png "$OUT"/*.log "$OUT"/*.out
 # a home that has a sycoca, as a user's has: kdesktop then starts no
 # kdeinit itself (it does to build a missing one), the session must
@@ -44,6 +45,7 @@ cleanup() {
   for p in $(pgrep -u "$(id -u)" 'kdeinit|dcopserver|klauncher|kded|kicker|kdesktop|kio'); do
     { tr '\0' '\n' < /proc/$p/environ; } 2>/dev/null | grep -qx "KDETMP=$RUN/tmp" && kill $p 2>/dev/null
   done
+  kill $KWL_BUS_PID 2>/dev/null
   sleep 0.5; rm -rf "$RUN"
 }
 trap cleanup EXIT
@@ -68,6 +70,9 @@ a, b = (Image.open('$OUT/%s.png' % n).convert('RGB').crop(($1, $2, $3, $4)) for 
 sys.exit(ImageChops.difference(a, b).getbbox() is not None)"; }
 
 waitfor "$OUT/kwl.log" "STARTED" || { echo "FAIL kwin_wayland does not start"; cat "$OUT/kwl.log"; exit 1; }
+# this test's dcop: the session's applications (a DCOP session is the
+# display its applications run on)
+export DCOPSESSION=$(cd "$RUN" && ls wayland-[0-9]* | grep -v lock | head -1)
 c move 640 360
 
 # ---- kdeinit as startkde-wayland starts it (it returns once dcopserver,

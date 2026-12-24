@@ -29,6 +29,7 @@ export DBUS_SYSTEM_BUS_ADDRESS=unix:path=$RUN/no-system-bus
 . "$(dirname "$0")/qtrc.sh"; kwl_qtrc "$HOME"
 unset DISPLAY WAYLAND_DISPLAY SESSION_MANAGER KDE_FULL_SESSION DBUS_SESSION_BUS_ADDRESS
 unset XDG_SEAT_PATH XDG_SESSION_PATH GDMSESSION XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP DESKTOP_SESSION
+. "$(dirname "$0")/bus.sh"; kwl_bus "$RUN" # DCOP
 rm -f "$OUT"/*.png "$OUT"/*.log "$OUT"/*.out
 # a home that has a sycoca, as a user's has
 kbuildsycoca --noincremental > "$OUT/kbuildsycoca.log" 2>&1
@@ -61,6 +62,7 @@ envof() { tr '\0' '\n' < /proc/$1/environ 2>/dev/null; }
 cleanup() {
   [ -n "${SPID:-}" ] && kill $SPID 2>/dev/null
   for p in $(ours); do kill $p 2>/dev/null; done
+  kill $KWL_BUS_PID 2>/dev/null
   sleep 0.5; rm -rf "$RUN"
 }
 trap cleanup EXIT
@@ -71,6 +73,9 @@ start() {
     KWIN_WAYLAND_CONTROL=$RUN/ctl setsid "$PREFIX/bin/startkde-wayland" > "$LOG" 2>&1 &
   SPID=$!
   waitfor "$LOG" "KWL: STARTED" || { echo "FAIL kwin_wayland does not start"; cat "$LOG"; exit 1; }
+  # this test's dcop: the session's applications (a DCOP session is the
+  # display its applications run on)
+  export DCOPSESSION=$(cd "$RUN" && ls wayland-[0-9]* | grep -v lock | head -1)
   c move 640 360
 }
 # ended: startkde-wayland (kwin_wayland) has quit within 30 s
