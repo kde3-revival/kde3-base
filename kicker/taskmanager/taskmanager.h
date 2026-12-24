@@ -632,7 +632,7 @@ public:
 
     /**
      * Desktops per monitor (KWin's "Desktops switch per monitor",
-     * _KDE_NET_SCREEN_DESKTOPS): true when each monitor shows its own
+     * KWinModule::screenDesktops()): true when each monitor shows its own
      * desktop.
      */
     bool perScreenDesktops() const { return !m_screenDesktops.isEmpty(); }
@@ -655,9 +655,6 @@ public:
      * on its monitor's desktop.
      */
     bool isOnShownDesktop(int desktop, const QRect& geometry) const;
-
-    //* @internal
-    void readScreenDesktops();
 
     void setXCompositeEnabled(bool state);
     static bool xCompositeEnabled() { return m_xCompositeEnabled != 0; }
@@ -715,6 +712,8 @@ protected slots:
     //* @internal
     void currentDesktopChanged(int);
     //* @internal
+    void readScreenDesktops();
+    //* @internal
     void killStartup( const KStartupInfoId& );
     //* @internal
     void killStartup(Startup::Ptr);
@@ -739,7 +738,6 @@ private:
     KWinModule* m_winModule;
     bool m_trackGeometry;
     QValueList< QPair< QRect, int > > m_screenDesktops; // monitor, desktop
-    QWidget* m_screenDesktopsWatcher;
 
     static TaskManager* m_self;
     static uint m_xCompositeEnabled;

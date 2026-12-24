@@ -45,18 +45,6 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include "taskmanager.h"
 #include "taskmanager.moc"
 
-extern Time qt_x_time;
-
-// KWin's desktops per monitor: _KDE_NET_SCREEN_DESKTOPS changes
-class ScreenDesktopsWatcher : public QWidget
-{
-public:
-    ScreenDesktopsWatcher(TaskManager* manager);
-protected:
-    virtual bool x11Event(XEvent* e);
-private:
-    TaskManager* m_manager;
-};
 
 TaskManager* TaskManager::m_self = 0;
 static KStaticDeleter<TaskManager> staticTaskManagerDeleter;
@@ -76,8 +64,7 @@ TaskManager::TaskManager()
       _active(0),
       _startup_info(0),
       m_winModule(new KWinModule()),
-      m_trackGeometry(false),
-      m_screenDesktopsWatcher(0)
+      m_trackGeometry(false)
 {
     KGlobal::locale()->insertCatalogue("libtaskmanager");
     connect(m_winModule, SIGNAL(windowAdded(WId)),
@@ -104,15 +91,14 @@ TaskManager::TaskManager()
     activeWindowChanged(win);
     configure_startup();
 
-    // KWin's desktops per monitor
-    m_screenDesktopsWatcher = new ScreenDesktopsWatcher(this);
-    kapp->installX11EventFilter(m_screenDesktopsWatcher);
+    // the window manager's desktops per monitor
+    connect(m_winModule, SIGNAL(screenDesktopsChanged()),
+            this,        SLOT(readScreenDesktops()));
     readScreenDesktops();
 }
 
 TaskManager::~TaskManager()
 {
-    delete m_screenDesktopsWatcher;
     KGlobal::locale()->removeCatalogue("libtaskmanager");
 }
 
@@ -1516,101 +1502,9 @@ int TaskManager::currentDesktop() const
     return m_winModule->currentDesktop();
 }
 
-static Atom screenDesktopsAtom()
-{
-    static Atom atom = None;
-    if (atom == None)
-    {
-        atom = XInternAtom(qt_xdisplay(), "_KDE_NET_SCREEN_DESKTOPS", False);
-    }
-    return atom;
-}
-
-/*
- * Watches _KDE_NET_SCREEN_DESKTOPS on the root window: x, y, width, height
- * and desktop (CARDINALs) of every monitor, set by KWin when each monitor
- * shows its own desktop.
- */
-ScreenDesktopsWatcher::ScreenDesktopsWatcher(TaskManager* manager)
-    : QWidget(0, "screen_desktops_watcher"),
-      m_manager(manager)
-{
-    if (!qt_xdisplay())
-    {
-        return; // Wayland: no root window to watch
-    }
-    XWindowAttributes attr;
-    if (XGetWindowAttributes(qt_xdisplay(), qt_xrootwin(), &attr))
-    {
-        XSelectInput(qt_xdisplay(), qt_xrootwin(), attr.your_event_mask | PropertyChangeMask);
-    }
-}
-
-bool ScreenDesktopsWatcher::x11Event(XEvent* e)
-{
-    static Atom wmCheck = XInternAtom(qt_xdisplay(), "_NET_SUPPORTING_WM_CHECK", False);
-    if (e->type == PropertyNotify && e->xproperty.window == qt_xrootwin()
-        && (e->xproperty.atom == screenDesktopsAtom() || e->xproperty.atom == wmCheck))
-    {
-        m_manager->readScreenDesktops();
-    }
-    return false;
-}
-
 void TaskManager::readScreenDesktops()
 {
-    if (!qt_xdisplay())
-    {
-        return; // Wayland: classic mode (one current desktop for all monitors)
-    }
-    // KWin sets it on its _NET_SUPPORTING_WM_CHECK window too: believe it only from the
-    // running window manager (another one leaves the root property behind)
-    QValueList< QPair< QRect, int > > screens;
-    Atom type;
-    int format;
-    unsigned long count, after;
-    unsigned char* data = 0;
-    Window wm = None;
-    static Atom wmCheck = XInternAtom(qt_xdisplay(), "_NET_SUPPORTING_WM_CHECK", False);
-    if (XGetWindowProperty(qt_xdisplay(), qt_xrootwin(), wmCheck, 0, 1, False, XA_WINDOW,
-                           &type, &format, &count, &after, &data) == Success
-        && data && type == XA_WINDOW && format == 32 && count == 1)
-    {
-        wm = *reinterpret_cast<Window*>(data);
-    }
-    if (data)
-    {
-        XFree(data);
-        data = 0;
-    }
-    KXErrorHandler handler; // (the window may be gone)
-    bool valid = wm != None
-        && XGetWindowProperty(qt_xdisplay(), wm, screenDesktopsAtom(), 0, 5 * 64, False,
-                              XA_CARDINAL, &type, &format, &count, &after, &data) == Success
-        && data && type == XA_CARDINAL && format == 32 && after == 0 && count > 0 && count % 5 == 0;
-    if (valid)
-    {
-        const long* l = reinterpret_cast<long*>(data);
-        const int desktops = numberOfDesktops();
-        for (unsigned long i = 0; i + 4 < count && valid; i += 5)
-        {
-            QRect r(l[i], l[i + 1], l[i + 2], l[i + 3]);
-            if (l[i + 2] <= 0 || l[i + 3] <= 0 || l[i + 2] > 65535 || l[i + 3] > 65535
-                || l[i + 4] < 1 || l[i + 4] > desktops)
-            {
-                valid = false; // malformed: classic mode
-            }
-            screens.append(qMakePair(r, int(l[i + 4])));
-        }
-    }
-    if (data)
-    {
-        XFree(data);
-    }
-    if (handler.error(true) || !valid)
-    {
-        screens.clear();
-    }
+    const QValueList< QPair< QRect, int > > screens = m_winModule->screenDesktops();
     if (screens == m_screenDesktops)
     {
         return;
@@ -1668,20 +1562,7 @@ void TaskManager::setScreenDesktop(const QPoint& p, int desktop)
         KWin::setCurrentDesktop(desktop);
         return;
     }
-    XEvent e;
-    memset(&e, 0, sizeof(e));
-    e.xclient.type = ClientMessage;
-    e.xclient.display = qt_xdisplay();
-    e.xclient.window = qt_xrootwin();
-    e.xclient.message_type = XInternAtom(qt_xdisplay(), "_KDE_NET_SCREEN_DESKTOP", False);
-    e.xclient.format = 32;
-    e.xclient.data.l[0] = desktop;
-    e.xclient.data.l[1] = p.x();
-    e.xclient.data.l[2] = p.y();
-    e.xclient.data.l[3] = qt_x_time;
-    XSendEvent(qt_xdisplay(), qt_xrootwin(), False,
-               SubstructureRedirectMask | SubstructureNotifyMask, &e);
-    XFlush(qt_xdisplay());
+    KWin::setScreenDesktop(desktop, p);
 }
 
 bool TaskManager::isOnShownDesktop(int desktop, const QRect& geometry) const
