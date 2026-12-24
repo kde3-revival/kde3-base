@@ -178,16 +178,26 @@ bool KPrivacyManager::clearWebKitData(const QString &what)
   QCStringList apps = client->registeredApplications();
   for ( QCStringList::Iterator it = apps.begin(); it != apps.end(); ++it )
   {
-    bool ok = false;
-    QCStringList objects = client->remoteObjects(*it, &ok);
-    if (!ok || !objects.contains("KWPEPartSettings"))
-      continue;
+    // with timeouts: a process that hangs (or WebKit that never answers)
+    // doesn't hang Control Center too
     QByteArray data, replyData;
     QCString replyType;
+    QCStringList objects;
+    if (!client->call(*it, "DCOPClient", "objects()", data, replyType, replyData, false, 3000))
+      continue;
+    {
+      QDataStream reply(replyData, IO_ReadOnly);
+      reply >> objects;
+    }
+    if (!objects.contains("KWPEPartSettings"))
+      continue;
+    replyData.resize(0);
+    replyType = QCString();
     QDataStream arg(data, IO_WriteOnly);
     arg << what;
     int result = -1;
-    if (client->call(*it, "KWPEPartSettings", "deleteWebsiteData(QString)", data, replyType, replyData)
+    if (client->call(*it, "KWPEPartSettings", "deleteWebsiteData(QString)", data, replyType, replyData,
+                     false, 30000)
         && replyType == "int")
     {
       QDataStream reply(replyData, IO_ReadOnly);
