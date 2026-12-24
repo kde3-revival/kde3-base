@@ -47,6 +47,12 @@ extern "C" int KDE_EXPORT kdemain(int argc, char *argv[])
   }
   KUniqueApplication app;
   app.disableSessionManagement();
+  // its window is a system tray icon (XEmbed) and it watches X selections:
+  // nothing of that on Wayland yet
+  if (KApplication::isWayland()) {
+       fprintf(stderr, "klipper: needs X11 for now, not started on Wayland\n");
+       return 0;
+  }
 
   Klipper *toplevel = new Klipper();
 

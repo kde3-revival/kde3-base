@@ -22,6 +22,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
 #include <X11/Xlib.h>
@@ -94,6 +95,15 @@ static int khotkeys_screen_number = 0;
 extern "C"
 int KDE_EXPORT kdemain( int argc, char** argv )
     {
+    // the shortcuts and gestures are X11's (key and button grabs): none on
+    // Wayland yet (Qt's rule: QT3_PLATFORM, else an X display first)
+    const char* platform = getenv( "QT3_PLATFORM" );
+    if( platform != NULL && *platform ? strcmp( platform, "wayland" ) == 0
+        : ( getenv( "DISPLAY" ) == NULL || !*getenv( "DISPLAY" )) && getenv( "WAYLAND_DISPLAY" ) != NULL )
+        {
+        fprintf( stderr, "khotkeys: global shortcuts need X11 for now, not started on Wayland\n" );
+        return 0;
+        }
         {
 	// multiheaded hotkeys
         QCString multiHead = getenv("KDE_MULTIHEAD");

@@ -110,6 +110,12 @@ void KCMInit::runModules( int phase )
       if( phase != -1 && libphase != phase )
           continue;
 
+      // a module that talks to the X server: none on Wayland (read as a
+      // string: Xlib's Bool macro hides QVariant::Bool here)
+      if( KApplication::isWayland() &&
+          service->property( "X-KDE-Init-X11Only", QVariant::String ).toString() == "true" )
+          continue;
+
       QString libName = QString("kcm_%1").arg(library);
 
       // try to load the library
@@ -177,8 +183,10 @@ KCMInit::KCMInit( KCmdLineArgs* args )
   // This key has no GUI apparently
   KConfig config("kcmdisplayrc", true );
   config.setGroup("X11");
-  bool multihead = !config.readBoolEntry( "disableMultihead", false) &&
-                    (ScreenCount(qt_xdisplay()) > 1);
+  // several X screens (Wayland has none)
+  bool multihead = !KApplication::isWayland() &&
+                   !config.readBoolEntry( "disableMultihead", false) &&
+                   (ScreenCount(qt_xdisplay()) > 1);
   // Pass env. var to kdeinit.
   QCString name = "KDE_MULTIHEAD";
   QCString value = multihead ? "true" : "false";

@@ -8,6 +8,8 @@ Categories=Qt;KDE;X-KDE-settings-sound;
 
 X-KDE-Library=bell
 X-KDE-Init=bell
+# it talks to the X server: kcminit runs it in an X11 session only
+X-KDE-Init-X11Only=true
 X-KDE-ParentApp=kcontrol
 
 Name=System Bell

@@ -8,6 +8,8 @@ DocPath=kcontrol/mouse/index.html
 X-KDE-Library=input
 X-KDE-FactoryName=mouse
 X-KDE-Init=mouse
+# it talks to the X server: kcminit runs it in an X11 session only
+X-KDE-Init-X11Only=true
 X-KDE-ParentApp=kcontrol
 
 Name=Mouse

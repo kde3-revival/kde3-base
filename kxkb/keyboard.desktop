@@ -8,6 +8,8 @@ X-KDE-ModuleType=Library
 X-KDE-Library=keyboard
 X-KDE-FactoryName=keyboard
 X-KDE-Init=keyboard
+# it talks to the X server: kcminit runs it in an X11 session only
+X-KDE-Init-X11Only=true
 
 Name=Keyboard
 Name[af]=Sleutelbord

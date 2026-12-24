@@ -7,6 +7,8 @@ X-KDE-ModuleType=Library
 X-KDE-Library=khotkeys
 X-KDE-Init-Library=khotkeys_init
 X-KDE-Init=khotkeys
+# it talks to the X server: kcminit runs it in an X11 session only
+X-KDE-Init-X11Only=true
 
 Name=Input Actions
 Name[af]=Inset Aksies

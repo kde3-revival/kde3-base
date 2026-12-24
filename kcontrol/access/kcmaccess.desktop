@@ -7,6 +7,8 @@ DocPath=kcontrol/kcmaccess/index.html
 
 X-KDE-Library=access
 X-KDE-Init=access
+# it talks to the X server: kcminit runs it in an X11 session only
+X-KDE-Init-X11Only=true
 X-KDE-ParentApp=kcontrol
 
 Name=Accessibility
