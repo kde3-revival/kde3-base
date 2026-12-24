@@ -410,7 +410,19 @@ Popup::Popup( Server* s, wlr_xdg_popup* p )
     if( parent_tree != NULL )
         p->base->data = wlr_scene_xdg_surface_create( parent_tree, p->base );
     commit_l.connect( &p->base->surface->events.commit, this, &Popup::commit );
+    map_l.connect( &p->base->surface->events.map, this, &Popup::map );
+    unmap_l.connect( &p->base->surface->events.unmap, this, &Popup::unmap );
     destroy_l.connect( &p->events.destroy, this, &Popup::destroy );
+    }
+
+void Popup::map( void* )
+    {
+    server->popupMapped( this );
+    }
+
+void Popup::unmap( void* )
+    {
+    server->popupGone( this );
     }
 
 void Popup::commit( void* )
@@ -446,7 +458,10 @@ void Popup::commit( void* )
 void Popup::destroy( void* )
     {
     commit_l.disconnect();
+    map_l.disconnect();
+    unmap_l.disconnect();
     destroy_l.disconnect();
+    server->popupGone( this );
     server->popupDestroyed( this );
     }
 
@@ -533,7 +548,7 @@ Server::Server()
       background_tree( 0 ), windows_tree( 0 ),
       scene_layout( 0 ), output_layout( 0 ), xdg_shell( 0 ), cursor( 0 ), cursor_mgr( 0 ),
       seat( 0 ), virtual_keyboard( 0 ), socket( 0 ), notifier( 0 ), control_notifier( 0 ),
-      control_fd( -1 ), next_id( 1 ), grab_mode( GrabNone ), grab_view( 0 ), grab_x( 0 ),
+      control_fd( -1 ), next_id( 1 ), grab_mode( GrabNone ), grab_view( 0 ), active_view( 0 ), grab_x( 0 ),
       grab_y( 0 ), grab_edges( 0 ), virtual_keyboard_mgr( 0 )
     {
     pending_move_view = NULL;
@@ -879,13 +894,7 @@ void Server::loadDecorations()
 
 View* Server::activeView() const
     {
-    wlr_surface* focused = seat->keyboard_state.focused_surface;
-    if( focused == NULL )
-        return NULL;
-    for( QPtrListIterator< View > it( views ); it.current(); ++it )
-        if( it.current()->toplevel->base->surface == focused )
-            return it.current();
-    return NULL;
+    return active_view;
     }
 
 void Server::newToplevelDecoration( void* data )
@@ -1210,6 +1219,37 @@ void Server::newPopup( void* data )
 void Server::popupDestroyed( Popup* p )
     {
     delete p;
+    }
+
+static void keyboardEnter( wlr_seat* seat, wlr_surface* surface )
+    {
+    // (not _notify_: a popup grab keeps the keyboard where it is)
+    wlr_keyboard* kb = wlr_seat_get_keyboard( seat );
+    if( kb != NULL )
+        wlr_seat_keyboard_enter( seat, surface, kb->keycodes, kb->num_keycodes, &kb->modifiers );
+    else
+        wlr_seat_keyboard_enter( seat, surface, NULL, 0, NULL );
+    }
+
+void Server::popupMapped( Popup* p )
+    {
+    if( p->popup->seat == NULL ) // no grab: the keyboard stays
+        return;
+    keyboardEnter( seat, p->popup->base->surface );
+    log( "POPUP KEYBOARD" );
+    }
+
+void Server::popupGone( Popup* p )
+    {
+    if( seat->keyboard_state.focused_surface != p->popup->base->surface )
+        return;
+    wlr_xdg_popup* parent = wlr_xdg_popup_try_from_wlr_surface( p->popup->parent );
+    if( parent != NULL && parent->seat != NULL && parent->base->surface->mapped )
+        keyboardEnter( seat, parent->base->surface );
+    else if( active_view != NULL && active_view->mapped )
+        keyboardEnter( seat, active_view->toplevel->base->surface );
+    else
+        wlr_seat_keyboard_clear_focus( seat );
     }
 
 wlr_box Server::outputArea( View* v ) const
@@ -1745,8 +1785,7 @@ void Server::viewUnmapped( View* v )
     views.removeRef( v );
     // the most recent window shown on its output gets the focus, not one on
     // a desktop hidden now (KWin: activateNextClient)
-    wlr_surface* focused = seat->keyboard_state.focused_surface;
-    if( focused == NULL || focused == v->toplevel->base->surface )
+    if( active_view == NULL || active_view == v )
         focusView( nextShown( screenOf( v ), v ));
     }
 
@@ -1755,6 +1794,8 @@ void Server::viewDestroyed( View* v )
     if( kde3wm != NULL )
         kde3wm->viewGone( v );
     focus_chain.removeRef( v );
+    if( active_view == v )
+        active_view = NULL;
     tabbox_list.removeRef( v );
     if( tabbox != NULL )
         tabbox->forget( v );
@@ -1777,29 +1818,23 @@ void Server::focusView( View* v )
     {
     if( v == NULL )
         {
-        View* prev_view = activeView();
-        wlr_seat_keyboard_notify_clear_focus( seat );
+        View* prev_view = active_view;
+        active_view = NULL;
+        wlr_seat_keyboard_clear_focus( seat );
         if( prev_view != NULL && prev_view->decoration != NULL )
             prev_view->decoration->deco->activeChange();
         return;
         }
     wlr_surface* surface = v->toplevel->base->surface;
-    wlr_surface* prev = seat->keyboard_state.focused_surface;
-    if( prev != surface )
+    // (already active: the keyboard may be on one of its popups, it stays)
+    if( v != active_view || seat->keyboard_state.focused_surface == NULL )
         {
-        View* prev_view = activeView();
-        if( prev != NULL )
-            {
-            wlr_xdg_toplevel* prev_toplevel = wlr_xdg_toplevel_try_from_wlr_surface( prev );
-            if( prev_toplevel != NULL )
-                wlr_xdg_toplevel_set_activated( prev_toplevel, false );
-            }
+        View* prev_view = active_view;
+        if( prev_view != NULL && prev_view != v )
+            wlr_xdg_toplevel_set_activated( prev_view->toplevel, false );
+        active_view = v;
         wlr_xdg_toplevel_set_activated( v->toplevel, true );
-        wlr_keyboard* kb = wlr_seat_get_keyboard( seat );
-        if( kb != NULL )
-            wlr_seat_keyboard_notify_enter( seat, surface, kb->keycodes, kb->num_keycodes, &kb->modifiers );
-        else
-            wlr_seat_keyboard_notify_enter( seat, surface, NULL, 0, NULL );
+        keyboardEnter( seat, surface );
         log( "FOCUS %d", v->id );
         if( prev_view != NULL && prev_view->decoration != NULL )
             prev_view->decoration->deco->activeChange();
@@ -2192,7 +2227,10 @@ void Server::pointerButton( uint32_t time, uint32_t button, bool pressed )
     View* v = viewAt( cursor->x, cursor->y, &surface, &sx, &sy );
     if( v != NULL )
         {
-        focusView( v );
+        // KWin: docks never take the focus on a click (their menus grab
+        // the keyboard: popupMapped())
+        if( !v->isDock())
+            focusView( v );
         // KWin's defaults: Alt + left button moves, Alt + right button resizes
         wlr_keyboard* kb = wlr_seat_get_keyboard( seat );
         bool alt = kb != NULL && ( wlr_keyboard_get_modifiers( kb ) & WLR_MODIFIER_ALT );

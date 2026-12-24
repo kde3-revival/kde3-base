@@ -192,11 +192,13 @@ class Popup
     public:
         Popup( Server* s, wlr_xdg_popup* p );
         void commit( void* );
+        void map( void* );
+        void unmap( void* );
         void destroy( void* );
         Server* server;
         wlr_xdg_popup* popup;
     private:
-        Listener< Popup > commit_l, destroy_l;
+        Listener< Popup > commit_l, map_l, unmap_l, destroy_l;
     };
 
 class Keyboard
@@ -248,6 +250,11 @@ class Server : public QObject
         void viewUnmapped( View* v );
         void viewDestroyed( View* v );
         void popupDestroyed( Popup* p );
+        // a grabbing popup has the keyboard (xdg-shell: "the top most
+        // grabbing popup will always have keyboard focus"); gone: back to
+        // its grabbing parent popup or to the active window
+        void popupMapped( Popup* p );
+        void popupGone( Popup* p );
         void keyboardDestroyed( Keyboard* k );
         void outputDestroyed( Output* o );
         // false: not a compositor shortcut, the client gets the key
@@ -408,6 +415,10 @@ class Server : public QObject
         enum { GrabNone, GrabMove, GrabResize } grab_mode;
         View* grab_view;
         View* pending_move_view;
+        // KWin's active window; the keyboard may be on one of its popups or
+        // on a popup of a dock (KWin: docks never take the focus on a click,
+        // their menus grab the keyboard)
+        View* active_view;
         bool grab_by_click; // a move/resize from the menu: no button held
         int grab_screen; // the output it was on when the move began
         InternalWindow* keyboard_internal; // has our keyboard focus
