@@ -72,6 +72,17 @@ check "a window without a position is placed by KWin" "waitfor '$OUT/kwl.log' 'K
 check "its frame is centred on the output (1280x720)" "grep -q 'KWL: MAP 3 360,162 ' '$OUT/kwl.log'"
 check "Qt knows its frame there too" "waitfor '$OUT/wltest2.out' '^POS: 356,133 GEO: 360,162$'"
 
+# ---- a modal dialog without a parent (KDE's message boxes of KDialogQueue):
+# its main window becomes its parent (X11: QDialog::show()'s transient-for
+# hint; on Wayland that X call crashed kicker)
+c exec "WLTEST_ORPHAN_DIALOG=1500 QT3_PLATFORM=wayland $WLTEST > $OUT/wltest3.out 2>&1"
+check "a modal dialog without a parent maps" "waitfor '$OUT/kwl.log' 'KWL: MAP [0-9]+ .*title=Orphan'"
+O=$(grep -E 'KWL: MAP [0-9]+ .*title=Orphan' "$OUT/kwl.log" | awk '{print $3}')
+M=$(grep -E 'KWL: MAP [0-9]+ ' "$OUT/kwl.log" | awk -v o="$O" '$3 < o {m = $3} END {print m}')
+check "its parent is the application's main window ($M)" "grep -q 'KWL: PARENT $O $M\$' '$OUT/kwl.log'"
+c key Return
+check "it closes" "waitfor '$OUT/wltest3.out' '^DIALOG: closed'"
+
 c key ctrl+alt+BackSpace
 check "Ctrl+Alt+Backspace quits" "for i in \$(seq 30); do kill -0 $KPID 2>/dev/null || break; sleep 0.1; done; ! kill -0 $KPID 2>/dev/null"
 grep -E 'KWL: ERROR' "$OUT/kwl.log" && fail "errors in kwl.log"

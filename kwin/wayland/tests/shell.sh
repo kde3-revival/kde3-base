@@ -32,12 +32,15 @@ export KDE_DEBUG=1 # no crash dialog: a crash shows as a window gone
 . "$(dirname "$0")/qtrc.sh"; kwl_qtrc "$HOME"
 unset DISPLAY WAYLAND_DISPLAY SESSION_MANAGER KDE_FULL_SESSION
 rm -f "$OUT"/*.png "$OUT"/*.log "$OUT"/*.out
+# a home that has a sycoca, as a user's has: kdesktop then starts no
+# kdeinit itself (it does to build a missing one), the session must
+kbuildsycoca --noincremental > "$OUT/kbuildsycoca.log" 2>&1
 WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=2 \
   KWIN_WAYLAND_CONTROL=$RUN/ctl "$KWL" > "$OUT/kwl.log" 2>&1 &
 KPID=$!
 cleanup() {
   kill $KPID 2>/dev/null; wait $KPID 2>/dev/null
-  # what kdesktop started in this environment
+  # what the session started in this environment
   for p in $(pgrep -u "$(id -u)" 'kdeinit|dcopserver|klauncher|kded|kicker|kdesktop|kio'); do
     { tr '\0' '\n' < /proc/$p/environ; } 2>/dev/null | grep -qx "KDETMP=$RUN/tmp" && kill $p 2>/dev/null
   done
@@ -67,8 +70,9 @@ sys.exit(ImageChops.difference(a, b).getbbox() is not None)"; }
 waitfor "$OUT/kwl.log" "STARTED" || { echo "FAIL kwin_wayland does not start"; cat "$OUT/kwl.log"; exit 1; }
 c move 640 360
 
-# ---- kdesktop (its first start builds the sycoca: slow)
-c exec "kdesktop > $OUT/kdesktop.log 2>&1"
+# ---- kdeinit as startkde-wayland starts it (it returns once dcopserver,
+# klauncher and kded run), then kdesktop
+c exec "LD_BIND_NOW=true start_kdeinit_wrapper > $OUT/kdeinit.log 2>&1; kdesktop > $OUT/kdesktop.log 2>&1"
 check "kdesktop maps its desktop window over both outputs" \
   "waitfor '$OUT/kwl.log' 'KWL: MAP [0-9]+ 0,0 2560x720 app_id=kdesktop ' 300"
 D=$(last 'app_id=kdesktop ' | awk '{print $3}')
@@ -76,6 +80,7 @@ check "on all desktops, without the focus" \
   "waitfor '$OUT/kwl.log' 'KWL: WM DESKTOP $D -1' && ! grep -q 'KWL: FOCUS $D\$' '$OUT/kwl.log'"
 sleep 2
 shot desktop
+check "kdeinit runs klauncher and kded" "dcop klauncher >/dev/null 2>&1 && dcop kded >/dev/null 2>&1"
 
 # ---- kicker
 c exec "kicker > $OUT/kicker.log 2>&1"
@@ -223,6 +228,13 @@ sleep 1
 shot new-monitor
 check "kdesktop and kicker are still there" \
   "! grep -qE 'KWL: UNMAP ($D|$K)\$' '$OUT/kwl.log' && pgrep -f 'kicker' >/dev/null"
+
+# ---- programs started through klauncher (kicker's K menu, Run Command)
+L1=$(wc -l < "$OUT/kwl.log")
+printf '[Desktop Entry]\nType=Application\nName=wltest\nExec=%s\n' "$WLTEST" > "$HOME/wltest.desktop"
+c exec "kfmclient exec $HOME/wltest.desktop > $OUT/kfmclient.out 2>&1"
+check "a .desktop file starts its program (KRun, klauncher)" \
+  "for i in \$(seq 100); do tail -n +$((L1 + 1)) '$OUT/kwl.log' | grep -qE 'KWL: MAP [0-9]+ .*title=Qt 3 pe Wayland' && break; sleep 0.1; done; tail -n +$((L1 + 1)) '$OUT/kwl.log' | grep -qE 'KWL: MAP [0-9]+ .*title=Qt 3 pe Wayland'"
 
 c key ctrl+alt+BackSpace
 grep -E 'KWL: ERROR' "$OUT/kwl.log" && fail "errors in kwl.log"

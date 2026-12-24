@@ -1966,6 +1966,14 @@ void Server::viewMapped( View* v )
     wlr_box g = v->geometry();
     log( "MAP %d %d,%d %dx%d app_id=%s title=%s", v->id, g.x, g.y, g.width, g.height,
         v->appId().utf8().data(), v->title().utf8().data());
+    // its main window (xdg_toplevel's parent: a dialog's transient-for)
+    if( v->toplevel->parent != NULL )
+        {
+        wlr_scene_tree* t = static_cast< wlr_scene_tree* >( v->toplevel->parent->base->data );
+        View* parent = t != NULL ? static_cast< View* >( t->node.data ) : NULL;
+        if( parent != NULL )
+            log( "PARENT %d %d", v->id, parent->id );
+        }
     if( v->hasStrut())
         updateWorkAreas();
     // KWin gives no focus to a desktop, a dock or a notification when they map
@@ -2610,7 +2618,7 @@ void Server::minimize( View* v )
  The test driver: with KWIN_WAYLAND_CONTROL=<fifo> the compositor reads
  commands from that fifo, one per line, and writes what happens to stderr
  ("KWL: MAP <id> x,y wxh app_id=.. title=..", FOCUS, UNMAP, GEOM, TITLE,
- MAXIMIZE, FULLSCREEN, MINIMIZE, SHOT, OUTPUT, STARTED):
+ MAXIMIZE, FULLSCREEN, MINIMIZE, SHOT, OUTPUT, STARTED, PARENT):
    shot FILE.png          the first output with its next frame
    move X Y               the pointer, in layout coordinates
    press|release BUTTON   left, right, middle

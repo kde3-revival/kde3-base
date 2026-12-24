@@ -1,10 +1,12 @@
 #!/bin/sh
 #
 # KDE 3 on Wayland, experimental: kwin_wayland is the compositor and runs
-# KDE's shell in it: dcopserver (it returns once it serves), then kdesktop
-# (which starts kdeinit, klauncher and kded) and kicker.  The session ends
-# with kwin_wayland (Ctrl+Alt+Backspace); kicker's Log Out needs ksmserver.  The X11 session stays startkde's: ksmserver,
-# the session management and the rest of startkde are X11's for now.
+# KDE's shell in it: kdeinit (it returns once dcopserver, klauncher and kded
+# run: programs started from kicker and kdesktop, KIO), then kdesktop and
+# kicker.  The session ends with kwin_wayland (Ctrl+Alt+Backspace);
+# kicker's Log Out needs ksmserver.  The X11 session stays startkde's:
+# ksmserver, the session management and the rest of startkde are X11's for
+# now.
 #
 # The KDE 3 programs started here run on Wayland (QT3_PLATFORM=wayland);
 # one that does not work there yet runs on X11 only in an X11 session.
@@ -33,4 +35,6 @@ QT3_PLATFORM=wayland; export QT3_PLATFORM
 unset DISPLAY SESSION_MANAGER
 KDE_FULL_SESSION=true; export KDE_FULL_SESSION
 
-exec kwin_wayland --exec 'dcopserver --nosid; kdesktop & exec kicker' "$@"
+# kdeinit as startkde starts it, but without --new-startup: no ksmserver
+# tells kded to load its delayed modules
+exec kwin_wayland --exec 'LD_BIND_NOW=true start_kdeinit_wrapper || exit 1; kdesktop & exec kicker' "$@"
