@@ -46,7 +46,7 @@ bool WmWindowState::operator==( const WmWindowState& o ) const
     }
 
 WmRootState::WmRootState()
-    : count( 0 ), current( 0 ), active( 0 )
+    : count( 0 ), current( 0 ), per_output( false ), active( 0 )
     {
     }
 
@@ -245,7 +245,7 @@ static void wmBind( wl_client* client, void* data, uint32_t version, uint32_t id
 Kde3Wm::Kde3Wm( Server* s )
     : server( s )
     {
-    global = wl_global_create( s->display, &kde3_wm_v1_interface, 2, this, wmBind );
+    global = wl_global_create( s->display, &kde3_wm_v1_interface, 3, this, wmBind );
     }
 
 Kde3Wm::~Kde3Wm()
@@ -374,6 +374,7 @@ WmRootState Kde3Wm::rootState() const
     for( int d = 1; d <= r.count; ++d )
         r.names.append( server->desktopName( d ));
     r.current = server->desktops.activeDesktop();
+    r.per_output = server->desktops.independent();
     int i = 0;
     for( QPtrListIterator< Output > it( server->outputs ); it.current(); ++it, ++i )
         {
@@ -493,6 +494,9 @@ void Kde3Wm::flushClient( WmClient* c )
             kde3_wm_v1_send_desktop_name( c->resource, d, r.names[ d - 1 ].utf8().data());
     if( all || r.current != o.current )
         kde3_wm_v1_send_current_desktop( c->resource, r.current );
+    const bool v3 = wl_resource_get_version( c->resource ) >= KDE3_WM_V1_DESKTOPS_PER_OUTPUT_SINCE_VERSION;
+    if( v3 && ( all || r.per_output != o.per_output ))
+        kde3_wm_v1_send_desktops_per_output( c->resource, r.per_output ? 1 : 0 );
     if( all || r.screens != o.screens )
         sendArray( c->resource, r.screens, kde3_wm_v1_send_screen_desktops );
     if( all || r.active != o.active )
@@ -518,7 +522,7 @@ void Kde3Wm::flushClient( WmClient* c )
             changed = true;
             }
     if( all || r.count != o.count || r.names != o.names || r.current != o.current || r.screens != o.screens
-        || r.active != o.active || r.stacking != o.stacking )
+        || ( v3 && r.per_output != o.per_output ) || r.active != o.active || r.stacking != o.stacking )
         changed = true;
     c->sent = r;
     c->fresh = false;

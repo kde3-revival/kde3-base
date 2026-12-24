@@ -67,6 +67,7 @@ struct WmRootState
     QStringList names;
     uint32_t current;
     QValueList< int > screens; // x, y, width, height, desktop per output
+    bool per_output; // desktops per output (since 3)
     uint32_t active;
     QValueList< uint32_t > stacking;
     QValueList< int > areas; // x, y, width, height per desktop (_NET_WORKAREA)
