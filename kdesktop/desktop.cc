@@ -169,7 +169,7 @@ KDesktop::KDesktop( bool x_root_hack, bool wait_for_kded ) :
   // It's the child widget that gets the focus, not us
   setFocusPolicy( NoFocus );
 
-  if ( x_root_hack )
+  if ( x_root_hack && qt_xdisplay() )
   {
     // this is a ugly hack to make Dnd work
     // Matthias told me that it won't be necessary with kwin
@@ -214,9 +214,11 @@ KDesktop::KDesktop( bool x_root_hack, bool wait_for_kded ) :
 void
 KDesktop::initRoot()
 {
+  // Wayland: no root window; the desktop is our window (type Desktop)
   Display *dpy = qt_xdisplay();
-  Window root = RootWindow(dpy, kdesktop_screen_number);
-  XDefineCursor(dpy, root, cursor().handle());
+  Window root = dpy ? RootWindow(dpy, kdesktop_screen_number) : None;
+  if ( dpy )
+    XDefineCursor(dpy, root, cursor().handle());
   
   m_bDesktopEnabled = KDesktopSettings::desktopEnabled();
   if ( !m_bDesktopEnabled && !m_pRootWidget )
@@ -235,9 +237,12 @@ KDesktop::initRoot()
      }
      // NOTE: If mouse clicks stop working again, it's most probably something doing XSelectInput()
      // on the root window after this, and setting it to some fixed value instead of adding its mask.
-     XWindowAttributes attrs;
-     XGetWindowAttributes(dpy, root, &attrs);
-     XSelectInput(dpy, root, attrs.your_event_mask | ButtonPressMask);
+     if ( dpy )
+     {
+        XWindowAttributes attrs;
+        XGetWindowAttributes(dpy, root, &attrs);
+        XSelectInput(dpy, root, attrs.your_event_mask | ButtonPressMask);
+     }
 
      m_pRootWidget = new KRootWidget;
      connect(m_pRootWidget, SIGNAL(wheelRolled(int)), this, SLOT(slotSwitchDesktops(int)));
@@ -688,7 +693,7 @@ void KDesktop::refresh()
 
 void KDesktop::slotSetVRoot()
 {
-    if (!m_pIconView)
+    if (!m_pIconView || !qt_xdisplay()) // Wayland: no virtual root
         return;
 
     if (KWin::windowInfo(winId()).mappingState() == NET::Withdrawn) {

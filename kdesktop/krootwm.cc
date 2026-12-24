@@ -551,8 +551,11 @@ void KRootWm::activateMenu( menuChoice choice, const QPoint& global )
     case APPMENU:
     {
       // This allows the menu to disappear when clicking on the background another time
-      XUngrabPointer(qt_xdisplay(), CurrentTime);
-      XSync(qt_xdisplay(), False);
+      if (qt_xdisplay())
+      {
+        XUngrabPointer(qt_xdisplay(), CurrentTime);
+        XSync(qt_xdisplay(), False);
+      }
 
       // Ask kicker to showup the menu
       DCOPRef( kicker_name, kicker_name ).send( "popupKMenu", global );

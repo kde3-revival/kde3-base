@@ -49,7 +49,8 @@ StartupId::StartupId( QWidget* parent, const char* name )
 	bouncing( false )
     {
     hide(); // is QWidget only because of x11Event()
-    if( kde_startup_status == StartupPre )
+    // Wayland: no splash on the root window; KStartupInfo reports nothing
+    if( kde_startup_status == StartupPre && qt_xdisplay())
         {
         kde_splash_progress = XInternAtom( qt_xdisplay(), "_KDE_SPLASH_PROGRESS", False );
         XWindowAttributes attrs;

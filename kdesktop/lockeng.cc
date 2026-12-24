@@ -38,13 +38,20 @@ SaverEngine::SaverEngine()
       QWidget(),
       mBlankOnly(false)
 {
-    // Save X screensaver parameters
-    XGetScreenSaver(qt_xdisplay(), &mXTimeout, &mXInterval,
-                    &mXBlanking, &mXExposures);
-
     mState = Waiting;
     mXAutoLock = 0;
     mEnabled = false;
+    mXTimeout = mXInterval = mXBlanking = mXExposures = 0;
+
+    // Wayland (no X display): the X screen saver, xautolock and
+    // kdesktop_lock are X11's; the engine stays disabled (locking there is
+    // the compositor's, ext-session-lock)
+    if (!qt_xdisplay())
+        return;
+
+    // Save X screensaver parameters
+    XGetScreenSaver(qt_xdisplay(), &mXTimeout, &mXInterval,
+                    &mXBlanking, &mXExposures);
 
     connect(&mLockProcess, SIGNAL(processExited(KProcess *)),
                         SLOT(lockProcessExited()));
@@ -62,8 +69,9 @@ SaverEngine::~SaverEngine()
     delete mXAutoLock;
 
     // Restore X screensaver parameters
-    XSetScreenSaver(qt_xdisplay(), mXTimeout, mXInterval, mXBlanking,
-                    mXExposures);
+    if (qt_xdisplay())
+        XSetScreenSaver(qt_xdisplay(), mXTimeout, mXInterval, mXBlanking,
+                        mXExposures);
 }
 
 //---------------------------------------------------------------------------
@@ -71,6 +79,8 @@ SaverEngine::~SaverEngine()
 // This should be called only using DCOP.
 void SaverEngine::lock()
 {
+    if (!qt_xdisplay())
+        return;
     bool ok = true;
     if (mState == Waiting)
     {
@@ -116,7 +126,7 @@ void SaverEngine::saverLockReady()
 //---------------------------------------------------------------------------
 void SaverEngine::save()
 {
-    if (mState == Waiting)
+    if (qt_xdisplay() && mState == Waiting)
     {
         startLockProcess( DefaultLock );
     }
@@ -142,6 +152,8 @@ bool SaverEngine::enable( bool e )
 {
     if ( e == mEnabled )
 	return true;
+    if ( !qt_xdisplay() )
+	return false;
 
     // If we aren't in a suitable state, we will not reconfigure.
     if (mState != Waiting)
@@ -195,6 +207,8 @@ bool SaverEngine::isBlanked()
 //
 void SaverEngine::configure()
 {
+    if (!qt_xdisplay())
+        return;
     // If we aren't in a suitable state, we will not reconfigure.
     if (mState != Waiting)
         return;

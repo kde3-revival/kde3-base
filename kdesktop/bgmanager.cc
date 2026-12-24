@@ -56,7 +56,7 @@ static bool properties_inited = false;
 KBackgroundManager::KBackgroundManager(QWidget *desktop, KWinModule* kwinModule)
     : DCOPObject("KBackgroundIface")
 {
-    if( !properties_inited )
+    if( !properties_inited && qt_xdisplay() )
     {
         prop_root = XInternAtom(qt_xdisplay(), "_XROOTPMAP_ID", False);
         properties_inited = true;
@@ -120,6 +120,8 @@ KBackgroundManager::~KBackgroundManager()
     delete m_pTimer;
 
     // clear the Esetroot properties, as the pixmaps they refer to are going away...
+    if (!qt_xdisplay())
+        return; // Wayland: none were set
     Pixmap pm = None;
     Atom type;
     int format;
@@ -150,6 +152,9 @@ KBackgroundManager::~KBackgroundManager()
 
 void KBackgroundManager::applyExport(bool exp)
 {
+    // Wayland: no X pixmaps to share (KRootPixmap, Esetroot) with others
+    if (!qt_xdisplay())
+        exp = false;
     if (exp == m_bExport)
 	return;
 
@@ -485,9 +490,12 @@ void KBackgroundManager::setPixmap(KPixmap *pm, int hash, int desk)
     // don't set the ESETROOT_PMAP_ID property - that would result in possible XKillClient()
     // done on kdesktop
 
-    XChangeProperty(qt_xdisplay(), qt_xrootwin(), prop_root, XA_PIXMAP, 32, PropModeReplace,
-                    (unsigned char *) &bgPm, 1);
-    m_xrootpmap = bgPm;
+    if (qt_xdisplay())
+    {
+        XChangeProperty(qt_xdisplay(), qt_xrootwin(), prop_root, XA_PIXMAP, 32, PropModeReplace,
+                        (unsigned char *) &bgPm, 1);
+        m_xrootpmap = bgPm;
+    }
 
     m_Hash = hash;
     m_Current = desk;

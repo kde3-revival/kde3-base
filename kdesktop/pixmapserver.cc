@@ -40,7 +40,8 @@ KPixmapServer::KPixmapServer()
     : QWidget(0L, "shpixmap comm window")
 {
     kapp->installX11EventFilter(this);
-    pixmap = XInternAtom(qt_xdisplay(), "PIXMAP", false);
+    // Wayland: KBackgroundManager never shares a pixmap (applyExport())
+    pixmap = qt_xdisplay() ? XInternAtom(qt_xdisplay(), "PIXMAP", false) : None;
 }
 
 
