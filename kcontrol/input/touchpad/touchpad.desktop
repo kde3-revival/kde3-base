@@ -9,3 +9,4 @@ X-KDE-FactoryName=touchpad
 X-KDE-Kded-autoload=true
 X-KDE-Kded-load-on-demand=false
 X-KDE-Kded-phase=0
+X-KDE-Kded-X11Only=true

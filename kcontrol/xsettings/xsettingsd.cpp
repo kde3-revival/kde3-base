@@ -134,6 +134,10 @@ void XSettingsDaemon::syncDconf()
 
 bool XSettingsDaemon::acquire()
 {
+    // Wayland (no X display): no XSETTINGS; the dconf sync above still
+    // gives GTK the settings
+    if ( !qt_xdisplay() )
+	return false;
     m_dpy = XOpenDisplay( DisplayString( qt_xdisplay() ) );
     if ( !m_dpy )
 	return false;
