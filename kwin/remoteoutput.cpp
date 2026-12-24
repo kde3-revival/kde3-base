@@ -55,6 +55,7 @@ RemoteOutput::RemoteOutput( Workspace* w )
     , reserved( false )
     , locked( false )
     , stopping( false )
+    , restore_pending( false )
     {
     Display* dpy = qt_xdisplay();
     atom_output = XInternAtom( dpy, KWR_ATOM_OUTPUT, False );
@@ -81,6 +82,11 @@ RemoteOutput::RemoteOutput( Workspace* w )
 RemoteOutput::~RemoteOutput()
     {
     stop();
+    if( restore_pending ) // KWin exits: no monitor change comes any more
+        {
+        restore_pending = false;
+        restoreClients();
+        }
     }
 
 void RemoteOutput::loadSettings()
@@ -139,7 +145,11 @@ bool RemoteOutput::start( const QString& h, const QString& m )
     stopping = false;
     crashes.clear();
     reserve();
-    moveClientsOff();
+    // per monitor desktops: Qt leaves the monitor out (reserved screens), and
+    // KWin moves its windows as for a monitor unplugged (keeping their
+    // desktops, back home when it returns); classic mode moves none
+    if( !ws->desktopsPerScreen())
+        moveClientsOff();
     launch();
     return true;
     }
@@ -161,8 +171,7 @@ void RemoteOutput::launch()
         kdWarning( 1212 ) << "remote output: cannot start " << exe << endl;
         delete proc;
         proc = NULL;
-        unreserve();
-        restoreClients();
+        giveBack();
         }
     }
 
@@ -181,8 +190,7 @@ void RemoteOutput::processExited( KProcess* )
         {
         kdWarning( 1212 ) << "remote output: kwin_remote_sink keeps exiting, giving the monitor back" << endl;
         stopping = true;
-        unreserve();
-        restoreClients();
+        giveBack();
         return;
         }
     restart_timer->start( 1000, true );
@@ -215,8 +223,7 @@ void RemoteOutput::stop()
     win = None;
     if( reserved )
         {
-        unreserve();
-        restoreClients();
+        giveBack();
         }
     }
 
@@ -245,6 +252,16 @@ void RemoteOutput::reserve()
     XChangeProperty( qt_xdisplay(), qt_xrootwin(), atom_reserved, XA_CARDINAL, 32, PropModeReplace,
         (unsigned char*) data, 4 );
     reserved = true;
+    }
+
+// the monitor back to the desktop, the windows RemoteOutput moved back to it
+void RemoteOutput::giveBack()
+    {
+    unreserve();
+    if( ws->desktopsPerScreen() && !moved.isEmpty())
+        restore_pending = true; // once the monitor is a QDesktopWidget screen again: screensChanged()
+    else
+        restoreClients();
     }
 
 void RemoteOutput::unreserve()
@@ -407,6 +424,12 @@ void RemoteOutput::releaseKeyboard()
 
 void RemoteOutput::screensChanged()
     {
+    if( !reserved && restore_pending )
+        {
+        restore_pending = false;
+        restoreClients();
+        return;
+        }
     if( !reserved || stopping )
         return;
     // the lent monitor unplugged or moved: follow it by name, or give up

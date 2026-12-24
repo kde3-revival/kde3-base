@@ -75,6 +75,7 @@ class RemoteOutput : public QObject
         void unreserve();
         void moveClientsOff();
         void restoreClients();
+        void giveBack();
         QRect localArea() const;
         void sendCommand( long cmd );
         long readCardinal( Atom atom ) const;
@@ -95,6 +96,7 @@ class RemoteOutput : public QObject
         bool reserved;
         bool locked;
         bool stopping;
+        bool restore_pending; // moved new windows go back once Qt has the monitor again
         QValueList< long > crashes; // times (s) the sink exited
         QMap< Client*, QRect > moved; // client -> the geometry it had there
         QMap< Client*, QRect > moved_to;
