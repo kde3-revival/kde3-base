@@ -484,9 +484,15 @@ void KSMServer::screensaverStopped()
 
 void KSMServer::updateKeysInhibitor()
 {
-    const bool suspendKey = boundSuspendKey && !screensaverRunning;
-    const bool hibernateKey = boundHibernateKey && !screensaverRunning;
-    const bool powerKey = boundPowerKey;
+    // Only a session on a seat gets the keys: logind counts the locks of
+    // a remote one too, whose X server never sees them (the console's
+    // power key would do nothing).  It doesn't change: asked once.
+    static int local = -1;
+    if ( local < 0 && ( boundSuspendKey || boundHibernateKey || boundPowerKey ) )
+        local = Logind::sessionIsLocal() ? 1 : 0;
+    const bool suspendKey = local == 1 && boundSuspendKey && !screensaverRunning;
+    const bool hibernateKey = local == 1 && boundHibernateKey && !screensaverRunning;
+    const bool powerKey = local == 1 && boundPowerKey;
     if ( suspendKey == inhibitedSuspendKey && hibernateKey == inhibitedHibernateKey &&
          powerKey == inhibitedPowerKey )
         return;
@@ -572,6 +578,7 @@ static Q_INT64 sleptMs()
 void KSMServer::setupResumeWatch()
 {
     resumeWatch = 0;
+    wakeUpPoll = 0;
     resumeWatchFd = -1;
     knownSleptMs = sleptMs();
     wokeUpAt = -1;
@@ -582,11 +589,27 @@ void KSMServer::setupResumeWatch()
         if ( resumeWatchFd >= 0 )
             ::close( resumeWatchFd );
         resumeWatchFd = -1;
+        startWakeUpPoll();
         return;
     }
     resumeWatch = new QSocketNotifier( resumeWatchFd, QSocketNotifier::Read, this );
     connect( resumeWatch, SIGNAL( activated( int ) ), SLOT( resumeWatchActivated() ) );
+#else
+    startWakeUpPoll();
 #endif
+}
+
+// Without the timer that tells at once (not Linux, no TFD_TIMER_CANCEL_ON_SET,
+// or it failed): the clocks compared every two seconds, so that a wake-up
+// is known within them, not first at a sleep request much later (which
+// would then be taken for one right after waking up).
+void KSMServer::startWakeUpPoll()
+{
+    if ( !wakeUpPoll ) {
+        wakeUpPoll = new QTimer( this );
+        connect( wakeUpPoll, SIGNAL( timeout() ), SLOT( checkWokeUp() ) );
+    }
+    wakeUpPoll->start( 2000 );
 }
 
 // A timer that never expires, but is cancelled when the clock jumps
@@ -616,6 +639,7 @@ void KSMServer::resumeWatchActivated()
         resumeWatch = 0;
         ::close( resumeWatchFd );
         resumeWatchFd = -1;
+        startWakeUpPoll();
     }
     checkWokeUp();
 }

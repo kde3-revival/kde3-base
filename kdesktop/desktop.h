@@ -24,6 +24,7 @@
 
 #include <qwidget.h>
 #include <qstringlist.h>
+#include <qdatetime.h>
 
 #include <kapplication.h>	// for logout parameters
 
@@ -190,6 +191,7 @@ private:
   const char* m_pendingSleep;
   QTimer* m_sleepKeysTimer;
   int m_sleepKeysWaited; // ms
+  QTime m_sleepSent;     // the last request to sleep sent
   void requestSleep( const char* call );
 
   KWinModule* m_pKwinmodule;

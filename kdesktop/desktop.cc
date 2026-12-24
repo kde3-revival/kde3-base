@@ -940,6 +940,9 @@ void KDesktop::requestSleep( const char* call )
 {
     if ( m_pendingSleep )
         return; // auto-repeat
+    // an auto-repeat that was still queued when the keys read as up
+    if ( m_sleepSent.isValid() && m_sleepSent.elapsed() < 500 )
+        return;
     m_pendingSleep = call;
     m_sleepKeysWaited = 0;
     if ( !m_sleepKeysTimer ) {
@@ -972,6 +975,7 @@ void KDesktop::slotSleepKeysUp()
                           << " ms, sleeping anyway" << endl;
     const char* call = m_pendingSleep;
     m_pendingSleep = 0;
+    m_sleepSent.start();
     kapp->dcopClient()->send( "ksmserver", "ksmserver", call, QByteArray() );
 }
 
@@ -1159,7 +1163,11 @@ void KDesktop::readShortcuts()
         for ( uint j = 0; j < cut.count(); ++j )
         {
             const KKeySequence seq = cut.seq( j );
-            const uint sym = seq.count() == 1 ? seq.key( 0 ).sym() : 0;
+            uint sym = seq.count() == 1 ? seq.key( 0 ).sym() : 0;
+            // a key the keyboard doesn't have can't be grabbed: logind
+            // keeps it (else that key would do nothing at all)
+            if ( sym && XKeysymToKeycode( qt_xdisplay(), sym ) == 0 )
+                sym = 0;
             suspendKey = suspendKey || sym == XF86XK_Sleep;
             hibernateKey = hibernateKey || sym == XF86XK_Suspend;
             powerKey = powerKey || sym == XF86XK_PowerOff;

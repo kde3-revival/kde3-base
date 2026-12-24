@@ -114,6 +114,7 @@ public slots:
     void cleanUp();
 
 private slots:
+    void checkWokeUp();
     void dcopApplicationRemoved( const QCString& appId );
     void newConnection( int socket );
     void processData( int socket );
@@ -228,9 +229,10 @@ private:
     QSocketNotifier* resumeWatch;
     Q_INT64 knownSleptMs; // time asleep since boot, as last seen
     Q_INT64 wokeUpAt;     // CLOCK_MONOTONIC ms, or -1
+    QTimer* wakeUpPoll;   // without resumeWatch
     void setupResumeWatch();
     bool armResumeWatch();
-    void checkWokeUp();
+    void startWakeUpPoll();
     bool justWokeUp( const char* what );
 
     bool clean;
