@@ -281,8 +281,12 @@ void View::configureDecorationMode()
     {
     if( xdg_decoration == NULL || !toplevel->base->initialized )
         return;
-    // KWin decorates when it can; else the client's wish (client side if none)
+    // KWin decorates when it can, except a window that asks for client side
+    // (X11: KWin honours _MOTIF_WM_HINTS without decorations: Qt 3's
+    // windows without a frame ask so, a toolkit that draws its own too);
+    // without decorations the client's wish (client side if none)
     wlr_xdg_toplevel_decoration_v1_mode mode = server->decorations != NULL
+            && xdg_decoration->requested_mode != WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE
         ? WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE
         : xdg_decoration->requested_mode != WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_NONE
             ? xdg_decoration->requested_mode : WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE;
@@ -1460,6 +1464,8 @@ static void keyboardEnter( wlr_seat* seat, wlr_surface* surface )
 
 void Server::popupMapped( Popup* p )
     {
+    const wlr_box& g = p->popup->base->geometry;
+    log( "POPUP MAP %dx%d%s", g.width, g.height, p->popup->seat != NULL ? " grab" : "" );
     if( p->popup->seat == NULL ) // no grab: the keyboard stays
         return;
     keyboardEnter( seat, p->popup->base->surface );
@@ -2633,7 +2639,7 @@ void Server::minimize( View* v )
  The test driver: with KWIN_WAYLAND_CONTROL=<fifo> the compositor reads
  commands from that fifo, one per line, and writes what happens to stderr
  ("KWL: MAP <id> x,y wxh app_id=.. title=..", FOCUS, UNMAP, GEOM, TITLE,
- MAXIMIZE, FULLSCREEN, MINIMIZE, SHOT, OUTPUT, STARTED, PARENT):
+ MAXIMIZE, FULLSCREEN, MINIMIZE, SHOT, OUTPUT, STARTED, PARENT, POPUP MAP):
    shot FILE.png          the first output with its next frame
    move X Y               the pointer, in layout coordinates
    press|release BUTTON   left, right, middle

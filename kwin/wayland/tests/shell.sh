@@ -103,6 +103,18 @@ check "the panel keeps its place and size (its own strut does not shrink its roo
 check "a dock does not take the focus when it maps" "! grep -q 'KWL: FOCUS $K\$' '$OUT/kwl.log'"
 shot panel
 
+# ---- a button's tip (kicker's KickerTip; X11: override-redirect): a popup
+# without a frame, not a window
+L0=$(wc -l < "$OUT/kwl.log")
+c move 22 $(( KY + KH / 2 ))
+check "hovering the K menu button shows its tip: a popup without a grab" \
+  "for i in \$(seq 50); do tail -n +$((L0 + 1)) '$OUT/kwl.log' | grep -qE '^KWL: POPUP MAP [0-9]+x[0-9]+\$' && break; sleep 0.1; done; tail -n +$((L0 + 1)) '$OUT/kwl.log' | grep -qE '^KWL: POPUP MAP [0-9]+x[0-9]+\$'"
+check "not a window with a frame" "! tail -n +$((L0 + 1)) '$OUT/kwl.log' | grep -qE '^KWL: MAP '"
+sleep 1
+shot tip
+c move 640 360
+sleep 1
+
 # ---- a window in the taskbar (the default panel: K menu, 2 buttons, the
 # pager 2x2, the taskbar from x 300, the clock)
 TY=$(( KY + 12 ))       # the upper row of the panel
