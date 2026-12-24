@@ -234,6 +234,8 @@ class Server : public QObject
         // WAYLAND_DISPLAY; false on failure.  Before QApplication: Qt's
         // internal platform wants the size of the layout
         bool start();
+        // quit (KWL: QUIT why) when fd becomes readable: --session's end
+        void quitWhenReadable( int fd, const char* why );
         // KWin's own Qt windows (InternalWindows) when Qt can; before
         // QApplication too
         bool installInternalPlatform();
@@ -351,6 +353,8 @@ class Server : public QObject
         void updateWorkAreas();
         QStringList logged_areas;
         void log( const char* fmt, ... ) __attribute__(( format( printf, 2, 3 )));
+        QCString quit_reason; // quitWhenReadable()
+        static int quitWhenReadableHandler( int fd, uint32_t mask, void* data );
 
         wl_display* display;
         wlr_backend* backend;

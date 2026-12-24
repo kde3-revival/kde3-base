@@ -916,6 +916,21 @@ void Server::newToplevelDecoration( void* data )
     v->setXdgDecoration( d );
     }
 
+int Server::quitWhenReadableHandler( int, uint32_t, void* data )
+    {
+    Server* s = static_cast< Server* >( data );
+    s->log( "QUIT %s", s->quit_reason.data());
+    qApp->quit();
+    return 0;
+    }
+
+void Server::quitWhenReadable( int fd, const char* why )
+    {
+    quit_reason = why;
+    wl_event_loop_add_fd( wl_display_get_event_loop( display ), fd, WL_EVENT_READABLE,
+        quitWhenReadableHandler, this );
+    }
+
 void Server::attachToQt()
     {
     wl_event_loop* loop = wl_display_get_event_loop( display );

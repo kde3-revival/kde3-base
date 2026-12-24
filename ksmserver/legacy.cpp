@@ -48,6 +48,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 #include <qtimer.h>
 
+#include <kapplication.h>
 #include <kconfig.h>
 #include <kdebug.h>
 #include <kwinmodule.h>
@@ -80,8 +81,13 @@ static int winsErrorHandler(Display *, XErrorEvent *ev)
     return 0;
 }
 
+// The legacy session is the X11 programs' that speak no XSMP (WM_COMMAND):
+// none on Wayland
+
 void KSMServer::performLegacySessionSave()
 {
+    if ( KApplication::isWayland() )
+        return;
     kdDebug( 1218 ) << "Saving legacy session apps" << endl;
     // Setup error handler
     legacyWindows.clear();
@@ -213,6 +219,8 @@ void KSMServer::performLegacySessionSave()
 */
 void KSMServer::storeLegacySession( KConfig* config )
 {
+    if ( KApplication::isWayland() )
+        return;
     // Write LegacySession data
     config->deleteGroup( "Legacy" + sessionGroup );
     KConfigGroupSaver saver( config, "Legacy" + sessionGroup );
@@ -238,6 +246,8 @@ void KSMServer::storeLegacySession( KConfig* config )
 */
 void KSMServer::restoreLegacySession( KConfig* config )
 {
+    if ( KApplication::isWayland() )
+        return;
     if( config->hasGroup( "Legacy" + sessionGroup )) {
         KConfigGroupSaver saver( config, "Legacy" + sessionGroup );
         restoreLegacySessionInternal( config );

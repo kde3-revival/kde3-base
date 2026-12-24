@@ -30,6 +30,11 @@ Copyright (C) 2000 Matthias Ettrich <ettrich@kde.org>
 #define SESSION_PREVIOUS_LOGOUT "saved at previous logout"
 #define SESSION_BY_USER  "saved by user"
 
+// The group of a saved session in ksmserverrc is this prefix and its name:
+// a Wayland session's apart from an X11 session's (another window manager,
+// X11-only programs)
+QString sessionGroupPrefix();
+
 typedef QValueList<QCString> QCStringList;
 class KSMListener;
 class KSMConnection;

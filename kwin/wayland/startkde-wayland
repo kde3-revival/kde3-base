@@ -1,12 +1,12 @@
 #!/bin/sh
 #
 # KDE 3 on Wayland, experimental: kwin_wayland is the compositor and runs
-# KDE's shell in it: kdeinit (it returns once dcopserver, klauncher and kded
-# run: programs started from kicker and kdesktop, KIO), then kdesktop and
-# kicker.  The session ends with kwin_wayland (Ctrl+Alt+Backspace);
-# kicker's Log Out needs ksmserver.  The X11 session stays startkde's:
-# ksmserver, the session management and the rest of startkde are X11's for
-# now.
+# this script again as the session (--session): kdeinit (dcopserver,
+# klauncher, kded, kcminit), then ksmserver, which starts the rest as in an
+# X11 session (kdesktop, kicker, the autostart programs, the saved session)
+# and ends it (Log Out).  kwin_wayland quits when the session does.  The
+# compositor is the window manager: no kwin, no splash screen, no X11
+# programs (WM_COMMAND).
 #
 # The KDE 3 programs started here run on Wayland (QT3_PLATFORM=wayland);
 # one that does not work there yet runs on X11 only in an X11 session.
@@ -35,6 +35,38 @@ QT3_PLATFORM=wayland; export QT3_PLATFORM
 unset DISPLAY SESSION_MANAGER
 KDE_FULL_SESSION=true; export KDE_FULL_SESSION
 
-# kdeinit as startkde starts it, but without --new-startup: no ksmserver
-# tells kded to load its delayed modules
-exec kwin_wayland --exec 'LD_BIND_NOW=true start_kdeinit_wrapper || exit 1; kdesktop & exec kicker' "$@"
+if [ "$1" != "--session" ]; then
+  exec kwin_wayland --session "$0 --session" "$@"
+fi
+
+# ---- the session, in kwin_wayland (WAYLAND_DISPLAY set)
+
+# We set LD_BIND_NOW to increase the efficiency of kdeinit.
+# kdeinit unsets this variable before loading applications.
+LD_BIND_NOW=true start_kdeinit_wrapper --new-startup +kcminit_startup
+if test $? -ne 0; then
+  echo 'startkde-wayland: Could not start kdeinit. Check your installation.' 1>&2
+  exit 1
+fi
+
+# the session manager starts the rest and returns at Log Out
+ksmserver
+test $? -eq 0 || echo 'startkde-wayland: ksmserver failed.' 1>&2
+
+# wait if there's any crashhandler shown
+while dcop | grep -q ^drkonqi- ; do
+    sleep 5
+done
+
+echo 'startkde-wayland: Shutting down...' 1>&2
+kdeinit_shutdown
+dcopserver_shutdown --wait
+
+# Run scripts found in $KDEDIRS/shutdown (as startkde)
+exepath=`kde-config --path exe | tr : '\n'`
+for prefix in `echo "$exepath" | sed -n -e 's,/bin[^/]*/,/shutdown/,p'`; do
+  for file in `ls "$prefix" 2> /dev/null | egrep -v '(~|\.bak)$'`; do
+    test -x "$prefix$file" && "$prefix$file"
+  done
+done
+echo 'startkde-wayland: Done.' 1>&2

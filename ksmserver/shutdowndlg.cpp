@@ -50,6 +50,16 @@ Copyright (C) 2000 Matthias Ettrich <ettrich@kde.org>
 
 KSMShutdownFeedback * KSMShutdownFeedback::s_pSelf = 0L;
 
+void KSMShutdownFeedback::start()
+{
+    // the effect grays a copy of the X root window's contents: Wayland
+    // gives no such copy to a client
+    if ( KApplication::isWayland() )
+        return;
+    s_pSelf = new KSMShutdownFeedback();
+    s_pSelf->show();
+}
+
 KSMShutdownFeedback::KSMShutdownFeedback()
  : QWidget( 0L, "feedbackwidget", WType_Popup ),
    m_currentY( 0 )

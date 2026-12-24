@@ -98,7 +98,7 @@ void KSMServer::restoreSession( QString sessionName )
     upAndRunning( "restore session");
     KConfig* config = KGlobal::config();
 
-    sessionGroup = "Session: " + sessionName;
+    sessionGroup = sessionGroupPrefix() + sessionName;
 
     config->setGroup( sessionGroup );
     int count =  config->readNumEntry( "count" );
@@ -113,7 +113,7 @@ void KSMServer::restoreSession( QString sessionName )
 	    }
 	}
     }
-    if ( wmCommands.isEmpty() )
+    if ( wmCommands.isEmpty() && !wm.isEmpty() )
         wmCommands << ( QStringList() << wm );
 
     publishProgress( appsToStart, true );
@@ -157,6 +157,10 @@ void KSMServer::startDefaultSession()
                        "autoStart1Done()", true);
     connectDCOPSignal( launcher, launcher, "autoStart2Done()",
                        "autoStart2Done()", true);
+    if ( wm.isEmpty() ) { // the compositor is the window manager (Wayland)
+        autoStart0();
+        return;
+    }
     startApplication( wm );
     QTimer::singleShot( 4000, this, SLOT( autoStart0() ) );
 }
@@ -418,6 +422,8 @@ void KSMServer::publishProgress( int progress, bool max  )
 void KSMServer::upAndRunning( const QString& msg )
 {
     DCOPRef( "ksplash" ).send( "upAndRunning", msg );
+    if ( KApplication::isWayland() )
+        return; // the X11 splash screens' message
     XEvent e;
     e.xclient.type = ClientMessage;
     e.xclient.message_type = XInternAtom( qt_xdisplay(), "_KDE_SPLASH_PROGRESS", False );

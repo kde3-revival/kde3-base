@@ -244,11 +244,13 @@ void KSMServer::shutdown( KApplication::ShutdownConfirm confirm,
         saveSession = ( config->readEntry( "loginMode", "restorePreviousLogout" ) == "restorePreviousLogout" );
 
         if ( saveSession )
-            sessionGroup = QString("Session: ") + SESSION_PREVIOUS_LOGOUT;
+            sessionGroup = sessionGroupPrefix() + SESSION_PREVIOUS_LOGOUT;
 
         // Set the real desktop background to black so that exit looks
-        // clean regardless of what was on "our" desktop.
-        kapp->desktop()->setBackgroundColor( Qt::black );
+        // clean regardless of what was on "our" desktop (X11: the root
+        // window; Wayland has none).
+        if ( !KApplication::isWayland() )
+            kapp->desktop()->setBackgroundColor( Qt::black );
         state = Shutdown;
         wmPhase1WaitingCount = 0;
         saveType = saveSession?SmSaveBoth:SmSaveGlobal;
@@ -679,7 +681,7 @@ void KSMServer::saveCurrentSession()
         return;
 
     if ( currentSession().isEmpty() || currentSession() == SESSION_PREVIOUS_LOGOUT )
-        sessionGroup = QString("Session: ") + SESSION_BY_USER;
+        sessionGroup = sessionGroupPrefix() + SESSION_BY_USER;
 
     state = Checkpoint;
     wmPhase1WaitingCount = 0;
@@ -705,7 +707,7 @@ void KSMServer::saveCurrentSessionAs( QString session )
 {
     if ( state != Idle || dialogActive )
         return;
-    sessionGroup = "Session: " + session;
+    sessionGroup = sessionGroupPrefix() + session;
     saveCurrentSession();
 }
 

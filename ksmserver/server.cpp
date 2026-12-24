@@ -497,7 +497,14 @@ static int Xio_ErrorHandler( Display * )
 
 void KSMServer::setupXIOErrorHandler()
 {
+    if ( KApplication::isWayland() )
+        return; // no X server (the session ends with the compositor)
     XSetIOErrorHandler(Xio_ErrorHandler);
+}
+
+QString sessionGroupPrefix()
+{
+    return QString::fromLatin1( KApplication::isWayland() ? "WaylandSession: " : "Session: " );
 }
 
 static void sighandler(int sig)
@@ -815,8 +822,8 @@ void KSMServer::newConnection( int /*socket*/ )
 
 QString KSMServer::currentSession()
 {
-    if ( sessionGroup.startsWith( "Session: " ) )
-        return sessionGroup.mid( 9 );
+    if ( sessionGroup.startsWith( sessionGroupPrefix() ) )
+        return sessionGroup.mid( sessionGroupPrefix().length() );
     return ""; // empty, not null, since used for KConfig::setGroup
 }
 
@@ -899,8 +906,12 @@ void KSMServer::storeSession()
     }
     config->writeEntry( "count", count );
 
-    config->setGroup("General");
-    config->writeEntry( "screenCount", ScreenCount(qt_xdisplay()));
+    // the number of X screens (main.cpp: a session saved with another one
+    // is not restored); Wayland has no X screens
+    if ( !KApplication::isWayland() ) {
+        config->setGroup("General");
+        config->writeEntry( "screenCount", ScreenCount(qt_xdisplay()));
+    }
 
     storeLegacySession( config );
     config->sync();
@@ -913,8 +924,8 @@ QStringList KSMServer::sessionList()
     KConfig* config = KGlobal::config();
     QStringList groups = config->groupList();
     for ( QStringList::ConstIterator it = groups.begin(); it != groups.end(); it++ )
-        if ( (*it).startsWith( "Session: " ) )
-            sessions << (*it).mid( 9 );
+        if ( (*it).startsWith( sessionGroupPrefix() ) )
+            sessions << (*it).mid( sessionGroupPrefix().length() );
     return sessions;
 }
 

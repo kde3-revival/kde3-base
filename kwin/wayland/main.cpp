@@ -26,6 +26,7 @@ License. See the file "COPYING" for the exact licensing terms.
 #include <kinstance.h>
 
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,15 +37,25 @@ License. See the file "COPYING" for the exact licensing terms.
 #include "server.h"
 #include "internaltest.h"
 
+// --session: its process, and the pipe that tells the event loop it ended
+static pid_t session_pid = -1;
+static int session_pipe[ 2 ] = { -1, -1 };
+
 static void reapChildren( int )
     {
     int saved = errno;
-    while( waitpid( -1, NULL, WNOHANG ) > 0 )
-        ;
+    pid_t pid;
+    while(( pid = waitpid( -1, NULL, WNOHANG )) > 0 )
+        if( pid == session_pid && session_pipe[ 1 ] >= 0 )
+            {
+            char c = 0;
+            ssize_t r = write( session_pipe[ 1 ], &c, 1 ); // a full pipe has told it already
+            (void) r;
+            }
     errno = saved;
     }
 
-static void runCommand( const char* command )
+static pid_t runCommand( const char* command )
     {
     pid_t pid = fork();
     if( pid == 0 )
@@ -54,19 +65,25 @@ static void runCommand( const char* command )
         execl( "/bin/sh", "/bin/sh", "-c", command, (char*) NULL );
         _exit( 127 );
         }
+    return pid;
     }
 
 int main( int argc, char* argv[] )
     {
     QStringList commands;
+    QCString session;
     for( int i = 1; i < argc; ++i )
         {
         if( strcmp( argv[ i ], "--exec" ) == 0 && i + 1 < argc )
             commands.append( QString::fromLocal8Bit( argv[ ++i ] ));
+        else if( strcmp( argv[ i ], "--session" ) == 0 && i + 1 < argc && session.isEmpty())
+            session = argv[ ++i ];
         else if( strcmp( argv[ i ], "--help" ) == 0 || strcmp( argv[ i ], "-h" ) == 0 )
             {
-            printf( "Usage: kwin_wayland [--exec COMMAND]...\n"
-                    "KWin as a Wayland compositor (early stage: no decorations yet).\n"
+            printf( "Usage: kwin_wayland [--session COMMAND] [--exec COMMAND]...\n"
+                    "KWin as a Wayland compositor.\n"
+                    "--session: the session (startkde-wayland); kwin_wayland quits when it ends.\n"
+                    "--exec: a program to run.\n"
                     "Environment: WLR_BACKENDS (drm, wayland, x11, headless), XKB_DEFAULT_LAYOUT...,\n"
                     "XCURSOR_THEME, XCURSOR_SIZE, KWIN_WAYLAND_CONTROL (the test driver's fifo).\n" );
             return 0;
@@ -97,6 +114,16 @@ int main( int argc, char* argv[] )
     server.loadDecorations();
     if( gui && getenv( "KWIN_WAYLAND_TEST_INTERNAL" ))
         ( new KWinWayland::InternalTest( &server ))->show();
+    if( !session.isEmpty())
+        {
+        if( pipe( session_pipe ) == 0 )
+            {
+            fcntl( session_pipe[ 0 ], F_SETFD, FD_CLOEXEC );
+            fcntl( session_pipe[ 1 ], F_SETFD, FD_CLOEXEC );
+            server.quitWhenReadable( session_pipe[ 0 ], "the session ended" );
+            }
+        session_pid = runCommand( session.data());
+        }
     for( QStringList::ConstIterator it = commands.begin(); it != commands.end(); ++it )
         runCommand(( *it ).local8Bit());
     int ret = app.exec();

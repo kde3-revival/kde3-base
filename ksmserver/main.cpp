@@ -188,7 +188,8 @@ extern "C" KDE_EXPORT int kdemain( int argc, char* argv[] )
 
     putenv((char*)"SESSION_MANAGER=");
     KApplication a(false, true); // Disable styles until we need them.
-    fcntl(ConnectionNumber(qt_xdisplay()), F_SETFD, 1);
+    if ( !KApplication::isWayland() )
+        fcntl(ConnectionNumber(qt_xdisplay()), F_SETFD, 1);
 
 
     KCmdLineArgs *args = KCmdLineArgs::parsedArgs();
@@ -201,7 +202,9 @@ extern "C" KDE_EXPORT int kdemain( int argc, char* argv[] )
     }
 
     QCString wm = args->getOption("windowmanager");
-    if ( wm.isEmpty() )
+    // Wayland: the compositor (kwin_wayland) is the window manager and runs
+    // the session: none to start or to save
+    if ( wm.isEmpty() && !KApplication::isWayland() )
 	wm = "kwin";
 
     bool only_local = args->isSet("local");
@@ -224,9 +227,14 @@ extern "C" KDE_EXPORT int kdemain( int argc, char* argv[] )
     KConfig *config = KGlobal::config();
     config->setGroup( "General" );
 
-    int realScreenCount = ScreenCount( qt_xdisplay() );
-    bool screenCountChanged =
-         ( config->readNumEntry( "screenCount", realScreenCount ) != realScreenCount );
+    // the number of X screens: a session saved with another one is not
+    // restored (Wayland has no X screens)
+    bool screenCountChanged = false;
+    if ( !KApplication::isWayland() ) {
+        int realScreenCount = ScreenCount( qt_xdisplay() );
+        screenCountChanged =
+             ( config->readNumEntry( "screenCount", realScreenCount ) != realScreenCount );
+    }
 
     QString loginMode = config->readEntry( "loginMode", "restorePreviousLogout" );
 
