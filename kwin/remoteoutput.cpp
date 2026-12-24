@@ -67,9 +67,12 @@ RemoteOutput::RemoteOutput( Workspace* w )
     connect( restart_timer, SIGNAL( timeout()), SLOT( launch()));
     screens_timer = new QTimer( this );
     connect( screens_timer, SIGNAL( timeout()), SLOT( screensChanged()));
+    randr_event = -1;
+#ifdef KWIN_HAVE_XRANDR
     int err;
     if( !XRRQueryExtension( dpy, &randr_event, &err ))
         randr_event = -1;
+#endif
     root_mask = -1;
     // a KWin that crashed may have left the monitor reserved
     XDeleteProperty( dpy, qt_xrootwin(), atom_reserved );
@@ -430,7 +433,10 @@ bool RemoteOutput::x11Event( XEvent* e )
     // the monitors changed (RandR, or a root resize/--setmonitor): check
     // the lent one once the burst is over; the events stay Qt's too
     if(( e->type == ConfigureNotify && e->xconfigure.window == qt_xrootwin())
-        || ( randr_event >= 0 && ( e->type == randr_event + RRScreenChangeNotify || e->type == randr_event + RRNotify )))
+#ifdef KWIN_HAVE_XRANDR
+        || ( randr_event >= 0 && ( e->type == randr_event + RRScreenChangeNotify || e->type == randr_event + RRNotify ))
+#endif
+        )
         screens_timer->start( 300, true );
     switch( e->type )
         {
