@@ -1,0 +1,36 @@
+#!/bin/sh
+#
+# KDE 3 on Wayland, experimental: kwin_wayland is the compositor and runs
+# KDE's shell in it: dcopserver (it returns once it serves), then kdesktop
+# (which starts kdeinit, klauncher and kded) and kicker.  The session ends
+# with kwin_wayland (Ctrl+Alt+Backspace); kicker's Log Out needs ksmserver.  The X11 session stays startkde's: ksmserver,
+# the session management and the rest of startkde are X11's for now.
+#
+# The KDE 3 programs started here run on Wayland (QT3_PLATFORM=wayland);
+# one that does not work there yet runs on X11 only in an X11 session.
+
+bindir=`echo "$0" | sed -n 's,^\(/.*\)/[^/][^/]*$,\1,p'`
+if [ -n "$bindir" ]; then
+  case $PATH in
+    $bindir|$bindir:*|*:$bindir|*:$bindir:*) ;;
+    *) PATH=$bindir:$PATH; export PATH;;
+  esac
+fi
+
+# as startkde: the desktop's names (a display manager sets them from the
+# session file's DesktopNames=KDE3;GNOME;)
+case "$XDG_CURRENT_DESKTOP" in
+  KDE3|KDE3:*) ;;
+  *) XDG_CURRENT_DESKTOP=KDE3:GNOME; export XDG_CURRENT_DESKTOP
+     unset XDG_SESSION_DESKTOP DESKTOP_SESSION ;;
+esac
+test -n "$XDG_SESSION_DESKTOP" || { XDG_SESSION_DESKTOP=KDE3; export XDG_SESSION_DESKTOP; }
+test -n "$DESKTOP_SESSION" || { DESKTOP_SESSION=kde3-wayland; export DESKTOP_SESSION; }
+XDG_SESSION_TYPE=wayland; export XDG_SESSION_TYPE
+
+# the session's programs: Wayland, never an X display inherited
+QT3_PLATFORM=wayland; export QT3_PLATFORM
+unset DISPLAY SESSION_MANAGER
+KDE_FULL_SESSION=true; export KDE_FULL_SESSION
+
+exec kwin_wayland --exec 'dcopserver --nosid; kdesktop & exec kicker' "$@"

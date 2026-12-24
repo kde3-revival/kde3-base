@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Exec=/opt/kde3/bin/startkde-wayland
+TryExec=/opt/kde3/bin/startkde-wayland
+Name=KDE 3.5 (Wayland, experimental)
+Comment=The K Desktop Environment 3.5 on Wayland: kwin_wayland with kdesktop and kicker (kde3-revival)
+DesktopNames=KDE3;GNOME;

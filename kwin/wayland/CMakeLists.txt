@@ -58,6 +58,12 @@ kde3_add_executable(kwin_wayland
 target_include_directories(kwin_wayland PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
   "${CMAKE_CURRENT_SOURCE_DIR}/..")
 
+# the Wayland session (experimental): the display managers read
+# kde3-wayland.desktop from /usr/share/wayland-sessions (the packages put
+# it there; the X11 session's kde3.desktop is theirs too)
+install(PROGRAMS startkde-wayland DESTINATION ${KDE3_BIN_INSTALL_DIR})
+install(FILES kde3-wayland.desktop DESTINATION ${KDE3_DATA_ROOT_INSTALL_DIR}/wayland-sessions)
+
 # test client of tests/wm.sh: KWinModule and KWin::WindowInfo on
 # kwin_wayland (kde3_wm_v1); not installed
 kde3_add_executable(kwl_wmclient
