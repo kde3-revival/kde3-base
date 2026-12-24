@@ -33,7 +33,7 @@ waitfor() {
 shot() { c shot "$OUT/$1.png"; waitfor "$OUT/kwl.log" "SHOT $OUT/$1.png"; }
 
 waitfor "$OUT/kwl.log" "STARTED" || { echo "FAIL kwin_wayland does not start"; cat "$OUT/kwl.log"; exit 1; }
-check "the decoration plugin loads" "grep -q 'KWL: DECORATIONS' '$OUT/kwl.log'"
+check "the decoration plugin loads" "waitfor '$OUT/kwl.log' 'KWL: DECORATIONS'"
 
 # ---- a position chosen by the application before it shows the window
 c exec "WLTEST_POS=100,80 WLTEST_MOVE=2500:400,300 QT3_PLATFORM=wayland $WLTEST > $OUT/wltest1.out 2>&1"

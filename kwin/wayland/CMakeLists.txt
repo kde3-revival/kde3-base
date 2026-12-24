@@ -36,6 +36,7 @@ kde3_add_executable(kwin_wayland
   SOURCES
     main.cpp
     server.cpp
+    kde3wm.cpp
     internal.cpp
     internaltest.cpp
     decoration.cpp
@@ -56,3 +57,15 @@ kde3_add_executable(kwin_wayland
 )
 target_include_directories(kwin_wayland PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
   "${CMAKE_CURRENT_SOURCE_DIR}/..")
+
+# test client of tests/wm.sh: KWinModule and KWin::WindowInfo on
+# kwin_wayland (kde3_wm_v1); not installed
+kde3_add_executable(kwl_wmclient
+  SOURCES
+    tests/wmclient.cpp
+  MOC
+    tests/wmclient.h
+  LINK
+    KDE3::kdecore
+)
+target_include_directories(kwl_wmclient PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")

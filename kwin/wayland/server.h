@@ -54,6 +54,7 @@ class Decoration;
 class Decorations;
 class WindowMenu;
 class WlTabBox;
+class Kde3Wm;
 
 // a wl_listener calling a member function of its owner
 template< class T >
@@ -265,6 +266,15 @@ class Server : public QObject
         bool isOnShownDesktop( View* v ) const;
         void setCurrentDesktop( int screen, int desktop );
         void setViewDesktop( View* v, int desktop ); // -1: all desktops
+        void setDesktopName( int desktop, const QString& name );
+        void setNumberOfDesktops( int count ); // the windows of desktops gone go to the last one
+        // KWin's activation from a pager or the tab box: shown again, its
+        // output switched to its desktop, raised and focused
+        void activate( View* v );
+        void unminimize( View* v );
+        // in its layer, the focus stays (KWin's raiseClient/lowerClient)
+        void raise( View* v );
+        void lower( View* v );
         // v moved from the output with that index: a shown window takes the
         // desktop of its new output (KWin's clientScreenChanged)
         void viewScreenChanged( View* v, int from );
@@ -330,6 +340,7 @@ class Server : public QObject
         QPtrList< Keyboard > keyboards;
         Keyboard* virtual_keyboard; // the test driver's
         InternalWindows* internals; // NULL: Qt has no internal platform
+        Kde3Wm* kde3wm; // kde3_wm_v1: the window list for taskbars and pagers
     private slots:
         void dispatch();
         void aboutToBlock();

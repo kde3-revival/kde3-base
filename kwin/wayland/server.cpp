@@ -14,6 +14,7 @@ License. See the file "COPYING" for the exact licensing terms.
 #include "windowmenu.h"
 #include "wltabbox.h"
 #include "kde3-shell-v1-protocol.h"
+#include "kde3wm.h"
 
 #include <qapplication.h>
 #include <kconfig.h>
@@ -525,6 +526,7 @@ Server::Server()
     below_tree = above_tree = NULL;
     window_menu = NULL;
     internals = NULL;
+    kde3wm = NULL;
     decorations = NULL;
     xdg_decoration_mgr = NULL;
     kde3_shell = NULL;
@@ -539,6 +541,8 @@ void Server::shutdown()
     window_menu = NULL;
     delete tabbox;
     tabbox = NULL;
+    delete kde3wm; // its resources inert, before the clients go
+    kde3wm = NULL;
     if( display != NULL )
         wl_display_destroy_clients( display );
     delete decorations;
@@ -549,6 +553,8 @@ void Server::shutdown()
 
 Server::~Server()
     {
+    delete kde3wm;
+    kde3wm = NULL;
     if( display != NULL )
         wl_display_destroy_clients( display );
     // wlroots asserts that nobody listens any more when an object goes away
@@ -666,6 +672,7 @@ bool Server::start()
     xdg_shell = wlr_xdg_shell_create( display, 6 );
     new_toplevel_l.connect( &xdg_shell->events.new_toplevel, this, &Server::newToplevel );
     new_popup_l.connect( &xdg_shell->events.new_popup, this, &Server::newPopup );
+    kde3wm = new Kde3Wm( this );
     xdg_decoration_mgr = wlr_xdg_decoration_manager_v1_create( display );
     new_toplevel_decoration_l.connect( &xdg_decoration_mgr->events.new_toplevel_decoration, this,
         &Server::newToplevelDecoration );
@@ -757,8 +764,22 @@ static void k3SetWindowType( wl_client*, wl_resource* resource, uint32_t type )
 static void k3SetStates( wl_client*, wl_resource* resource, uint32_t states )
     {
     View* v = k3View( resource );
-    if( v != NULL )
-        v->k3_states = states;
+    if( v == NULL )
+        return;
+    const uint32_t old = v->k3_states;
+    v->k3_states = states;
+    if( !v->mapped )
+        return; // viewMapped() reads them
+    // changed later (KWin::setState() of a mapped window): as KWin follows
+    // _NET_WM_STATE changes
+    const uint32_t changed = old ^ states;
+    if( changed & KDE3_TOPLEVEL_V1_STATE_KEEP_ABOVE )
+        v->server->setKeepAbove( v, states & KDE3_TOPLEVEL_V1_STATE_KEEP_ABOVE );
+    if( changed & KDE3_TOPLEVEL_V1_STATE_KEEP_BELOW )
+        v->server->setKeepBelow( v, states & KDE3_TOPLEVEL_V1_STATE_KEEP_BELOW );
+    if( changed & KDE3_TOPLEVEL_V1_STATE_STICKY )
+        v->server->setViewDesktop( v, ( states & KDE3_TOPLEVEL_V1_STATE_STICKY ) ? -1
+            : v->server->desktops.current( v->server->screenOf( v )));
     }
 
 static const struct kde3_toplevel_v1_interface kde3_toplevel_impl =
@@ -817,7 +838,7 @@ void Server::loadDecorations()
         decorations = NULL;
         return;
         }
-    kde3_shell = wl_global_create( display, &kde3_shell_v1_interface, 2, this, kde3ShellBind );
+    kde3_shell = wl_global_create( display, &kde3_shell_v1_interface, 3, this, kde3ShellBind );
     }
 
 View* Server::activeView() const
@@ -879,6 +900,8 @@ void Server::dispatch()
 void Server::aboutToBlock()
     {
     wl_event_loop_dispatch_idle( wl_display_get_event_loop( display ));
+    if( kde3wm != NULL )
+        kde3wm->flush(); // what changed in this round, to taskbars and pagers
     wl_display_flush_clients( display );
     }
 
@@ -944,6 +967,33 @@ void Server::loadDesktopSettings()
     for( int i = 1; i <= n; ++i )
         desktop_names.append( c->readEntry( QString( "Name_%1" ).arg( i ), i18n( "Desktop %1" ).arg( i )));
     updateOutputIds();
+    log( "DESKTOPS %d%s", n, desktops.independent() ? " per monitor" : "" );
+    }
+
+void Server::setDesktopName( int d, const QString& name )
+    {
+    if( d < 1 || d > numberOfDesktops())
+        return;
+    desktop_names[ d - 1 ] = name.isEmpty() ? i18n( "Desktop %1" ).arg( d ) : name;
+    log( "DESKTOPNAME %d %s", d, desktop_names[ d - 1 ].utf8().data());
+    }
+
+void Server::setNumberOfDesktops( int n )
+    {
+    n = QMAX( 1, QMIN( 20, n ));
+    if( n == numberOfDesktops())
+        return;
+    // the windows of desktops that go: to the last one left (KWin)
+    for( QPtrListIterator< View > it( views ); it.current(); ++it )
+        if( it.current()->desktop > n )
+            setViewDesktop( it.current(), n );
+    desktops.setDesktopCount( n );
+    while( int( desktop_names.count()) < n )
+        desktop_names.append( i18n( "Desktop %1" ).arg( desktop_names.count() + 1 ));
+    while( int( desktop_names.count()) > n )
+        desktop_names.remove( desktop_names.fromLast());
+    for( QPtrListIterator< View > it( views ); it.current(); ++it )
+        updateVisibility( it.current());
     log( "DESKTOPS %d%s", n, desktops.independent() ? " per monitor" : "" );
     }
 
@@ -1362,14 +1412,44 @@ void Server::tabBoxChoose( View* v )
     tabBoxEnd();
     if( v == NULL || !v->mapped )
         return;
+    log( "TABBOX CHOOSE %d", v->id );
+    activate( v );
+    }
+
+void Server::activate( View* v )
+    {
+    if( v == NULL || !v->mapped )
+        return;
     // KWin shows the window's desktop on its output and the window again
     if( !isOnShownDesktop( v ))
         setCurrentDesktop( screenOf( v ), v->desktop );
     if( v->minimized )
         v->minimized = false;
     updateVisibility( v );
-    log( "TABBOX CHOOSE %d", v->id );
     focusView( v );
+    }
+
+void Server::unminimize( View* v )
+    {
+    if( !v->mapped || !v->minimized )
+        return;
+    v->minimized = false;
+    updateVisibility( v );
+    log( "UNMINIMIZE %d", v->id );
+    }
+
+void Server::raise( View* v )
+    {
+    views.removeRef( v );
+    views.prepend( v );
+    wlr_scene_node_raise_to_top( &v->frame->node );
+    }
+
+void Server::lower( View* v )
+    {
+    views.removeRef( v );
+    views.append( v );
+    wlr_scene_node_lower_to_bottom( &v->frame->node );
     }
 
 bool Server::tabBoxKey( xkb_keysym_t sym, bool pressed )
@@ -1433,6 +1513,9 @@ void Server::viewMapped( View* v )
     // a new window goes to the desktop its output shows (KWin), or to all
     v->desktop = ( v->k3_states & KDE3_TOPLEVEL_V1_STATE_STICKY ) ? -1 : desktops.current( screenOf( v ));
     updateVisibility( v );
+    // the id kde3_wm_v1 knows it by (KWin::WindowInfo of its own windows)
+    if( v->k3 != NULL && wl_resource_get_version( v->k3 ) >= KDE3_TOPLEVEL_V1_WINDOW_ID_SINCE_VERSION )
+        kde3_toplevel_v1_send_window_id( v->k3, v->id );
     v->sendGeometry();
     v->sendStates();
     wlr_scene_node_set_enabled( &v->frame->node, true );
@@ -1462,23 +1545,17 @@ void Server::viewUnmapped( View* v )
     wlr_scene_node_set_enabled( &v->frame->node, false );
     v->updateDecoration(); // gone while unmapped
     views.removeRef( v );
-    // the topmost visible window gets the focus (F2: KWin's activation rules)
+    // the most recent window shown on its output gets the focus, not one on
+    // a desktop hidden now (KWin: activateNextClient)
     wlr_surface* focused = seat->keyboard_state.focused_surface;
     if( focused == NULL || focused == v->toplevel->base->surface )
-        {
-        View* next = NULL;
-        for( QPtrListIterator< View > it( views ); it.current(); ++it )
-            if( it.current()->mapped && !it.current()->minimized )
-                {
-                next = it.current();
-                break;
-                }
-        focusView( next );
-        }
+        focusView( nextShown( screenOf( v ), v ));
     }
 
 void Server::viewDestroyed( View* v )
     {
+    if( kde3wm != NULL )
+        kde3wm->viewGone( v );
     focus_chain.removeRef( v );
     tabbox_list.removeRef( v );
     if( tabbox != NULL )
@@ -2067,13 +2144,7 @@ void Server::minimize( View* v )
     focus_chain.removeRef( v );
     focus_chain.append( v );
     log( "MINIMIZE %d", v->id );
-    View* next = NULL;
-    for( QPtrListIterator< View > it( views ); it.current(); ++it )
-        if( it.current()->mapped && !it.current()->minimized )
-            {
-            next = it.current();
-            break;
-            }
+    View* next = nextShown( screenOf( v ), v );
     if( next != NULL )
         focusView( next );
     else

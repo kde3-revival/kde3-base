@@ -42,7 +42,7 @@ pixel() { python3 -I -c "from PIL import Image; print(*Image.open('$1').convert(
 lastresize() { grep '^RESIZE:' "$1" | tail -1 | awk '{print $2}'; }
 
 waitfor "$OUT/kwl.log" "STARTED" || { echo "FAIL kwin_wayland does not start"; cat "$OUT/kwl.log"; exit 1; }
-check "the decoration plugin loads (kwin3_plastik)" "grep -q 'KWL: DECORATIONS kwin3_plastik' '$OUT/kwl.log'"
+check "the decoration plugin loads (kwin3_plastik)" "waitfor '$OUT/kwl.log' 'KWL: DECORATIONS kwin3_plastik'"
 
 c exec "QT3_PLATFORM=wayland $WLTEST > $OUT/wltest1.out 2>&1"
 check "wltest maps" "waitfor '$OUT/kwl.log' 'KWL: MAP 1 '"
