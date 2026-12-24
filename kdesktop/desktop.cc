@@ -958,11 +958,13 @@ void KDesktop::slotSleepKeysUp()
         m_sleepKeysTimer->stop();
         return;
     }
-    char keys[ 32 ];
-    XQueryKeymap( qt_xdisplay(), keys );
     bool down = false;
-    for ( int i = 0; i < 32 && !down; ++i )
-        down = keys[ i ] != 0;
+    if ( qt_xdisplay() ) { // (Wayland: no X display to ask)
+        char keys[ 32 ];
+        XQueryKeymap( qt_xdisplay(), keys );
+        for ( int i = 0; i < 32 && !down; ++i )
+            down = keys[ i ] != 0;
+    }
     if ( down && m_sleepKeysWaited < sleepKeysMaxWait ) {
         if ( !m_sleepKeysTimer->isActive() )
             m_sleepKeysTimer->start( sleepKeysPoll );
@@ -1166,7 +1168,8 @@ void KDesktop::readShortcuts()
             uint sym = seq.count() == 1 ? seq.key( 0 ).sym() : 0;
             // a key the keyboard doesn't have can't be grabbed: logind
             // keeps it (else that key would do nothing at all)
-            if ( sym && XKeysymToKeycode( qt_xdisplay(), sym ) == 0 )
+            // (Wayland: no X display, the compositor has the keys)
+            if ( sym && qt_xdisplay() && XKeysymToKeycode( qt_xdisplay(), sym ) == 0 )
                 sym = 0;
             suspendKey = suspendKey || sym == XF86XK_Sleep;
             hibernateKey = hibernateKey || sym == XF86XK_Suspend;
