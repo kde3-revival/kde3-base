@@ -8,7 +8,10 @@
 # the pager's desktops (its monitor's: KWin::setScreenDesktop(), not
 # changed by the other monitor's), the K menu with the keyboard while the window
 # stays active (KWin: a click on a dock does not take the focus, its menu
-# grabs the keyboard), the desktop window taking the focus on a click.
+# grabs the keyboard), the desktop window taking the focus on a click,
+# then monitors unplugged and plugged in again (the desktop window follows
+# the layout, the panel stays on the first output, kicker and kdesktop
+# live through zero outputs).
 # The KDE environment is a throw-away one (HOME, KDEHOME, KDETMP,
 # KDEVARTMP; kdesktop starts dcopserver, kdeinit, klauncher and kded).
 #
@@ -66,8 +69,8 @@ c move 640 360
 
 # ---- kdesktop (its first start builds the sycoca: slow)
 c exec "kdesktop > $OUT/kdesktop.log 2>&1"
-check "kdesktop maps its desktop window over the whole output" \
-  "waitfor '$OUT/kwl.log' 'KWL: MAP [0-9]+ 0,0 1280x720 app_id=kdesktop ' 300"
+check "kdesktop maps its desktop window over both outputs" \
+  "waitfor '$OUT/kwl.log' 'KWL: MAP [0-9]+ 0,0 2560x720 app_id=kdesktop ' 300"
 D=$(last 'app_id=kdesktop ' | awk '{print $3}')
 check "on all desktops, without the focus" \
   "waitfor '$OUT/kwl.log' 'KWL: WM DESKTOP $D -1' && ! grep -q 'KWL: FOCUS $D\$' '$OUT/kwl.log'"
@@ -78,13 +81,18 @@ shot desktop
 c exec "kicker > $OUT/kicker.log 2>&1"
 check "kicker maps its panel at the bottom" \
   "waitfor '$OUT/kwl.log' 'KWL: MAP [0-9]+ 0,[0-9]+ 1280x[0-9]+ app_id=kicker ' 300"
-K=$(last 'app_id=kicker ' | awk '{print $3}')
-KY=$(last 'app_id=kicker ' | awk '{print $4}' | cut -d, -f2)
-KH=$(last 'app_id=kicker ' | awk '{print $5}' | cut -dx -f2)
+# the main panel: the one on the first output (kicker's "main panel on
+# every screen" puts a copy on the second one: a mirror)
+kmain() { grep -E 'KWL: MAP [0-9]+ 0,[0-9]+ 1280x[0-9]+ app_id=kicker ' "$OUT/kwl.log" | head -1; }
+K=$(kmain | awk '{print $3}')
+KY=$(kmain | awk '{print $4}' | cut -d, -f2)
+KH=$(kmain | awk '{print $5}' | cut -dx -f2)
 check "the panel ends at the bottom edge ($KY + $KH = 720)" "[ \$(( KY + KH )) -eq 720 ]"
 check "its strut reserves the bottom $KH pixels: the work area above it" \
   "last 'KWL: STRUT $K ' | grep -q ' 0 0 0 $KH\$' && last 'KWL: WORKAREA 0 ' | grep -q ' 0,0 1280x$KY\$'"
 sleep 3
+check "a copy of the main panel on the second output, the same size" \
+  "waitfor '$OUT/kwl.log' 'KWL: MAP [0-9]+ 1280,$KY 1280x$KH app_id=kicker '"
 check "the panel keeps its place and size (its own strut does not shrink its room)" \
   "[ \$(count 'KWL: MOVED $K ') -eq 0 ] && last 'KWL: STRUT $K ' | grep -q ' 0 0 0 $KH\$'"
 check "a dock does not take the focus when it maps" "! grep -q 'KWL: FOCUS $K\$' '$OUT/kwl.log'"
@@ -167,6 +175,54 @@ sleep 1
 check "kdesktop and kicker are still there" \
   "! grep -qE 'KWL: UNMAP ($D|$K)\$' '$OUT/kwl.log'"
 shot end
+
+# the main panel's place now: x,y of its last MAP/MOVED/SIZE line
+kplace() { last "KWL: (MAP|MOVED|SIZE) $K " | awk '{print $3 == "'$K'" ? $4 : $3}'; }
+# struts of the main panel since the line $1 of the log (other than its height: it moved over)
+kstruts() { tail -n +$1 "$OUT/kwl.log" | grep "KWL: STRUT $K " | grep -v " 0 0 0 $KH\$"; }
+
+# ---- hotplug: the second monitor unplugged, plugged in again, then the
+# first one (the panel's) unplugged: the panel goes to the one left
+L0=$(wc -l < "$OUT/kwl.log")
+c output remove HEADLESS-2
+check "the second output unplugged: the desktop window shrinks to the first one" \
+  "waitfor '$OUT/kwl.log' 'KWL: OUTPUT GONE HEADLESS-2' && waitfor '$OUT/kwl.log' 'KWL: SIZE $D 0,0 1280x720\$'"
+sleep 2
+check "the main panel keeps its place (no room made for the mirror gone), the work area too" \
+  "[ \"\$(kplace)\" = '0,$KY' ] && [ -z \"\$(kstruts $L0)\" ] && last 'KWL: WORKAREA 0 ' | grep -q ' 0,0 1280x$KY\$'"
+shot unplugged
+c output add 1280x720
+check "plugged in again: the desktop window over both outputs again" \
+  "waitfor '$OUT/kwl.log' 'KWL: OUTPUT HEADLESS-3 1280x720' && waitfor '$OUT/kwl.log' 'KWL: SIZE $D 0,0 2560x720\$'"
+sleep 2
+check "the main panel still at the bottom of the first output, a mirror on the second one again" \
+  "[ \"\$(kplace)\" = '0,$KY' ] && [ -z \"\$(kstruts $L0)\" ] && waitfor '$OUT/kwl.log' 'KWL: WORKAREA 1 1280,0 1280x$KY\$'"
+shot replugged
+c shot "$OUT/replugged-2.png" HEADLESS-3; waitfor "$OUT/kwl.log" "SHOT $OUT/replugged-2.png"
+check "the second output shows the desktop (not the compositor's background) and the mirror" \
+  "python3 -I -c \"
+import sys; from PIL import Image
+im = Image.open('$OUT/replugged-2.png').convert('RGB'); d = Image.open('$OUT/replugged.png').convert('RGB')
+sys.exit(not (im.getpixel((640, 300)) == d.getpixel((640, 300)) and im.getpixel((640, $KY + $KH / 2)) == d.getpixel((640, $KY + $KH / 2))))\""
+L0=$(wc -l < "$OUT/kwl.log")
+c output remove HEADLESS-1
+check "the first output unplugged: the second one alone, at 0,0" \
+  "waitfor '$OUT/kwl.log' 'KWL: OUTPUT GONE HEADLESS-1' && waitfor '$OUT/kwl.log' 'KWL: LAYOUT HEADLESS-3 0,0 1280x720'"
+check "the desktop window covers it" "waitfor '$OUT/kwl.log' 'KWL: SIZE $D 0,0 1280x720\$' && sleep 2 && [ \"\$(last 'KWL: (SIZE|MAP) $D ')\" = 'KWL: SIZE $D 0,0 1280x720' ]"
+check "the main panel at its bottom, its work area above it" \
+  "sleep 1; [ \"\$(kplace)\" = '0,$KY' ] && [ -z \"\$(kstruts $L0)\" ] && last 'KWL: WORKAREA 0 ' | grep -q ' 0,0 1280x$KY\$'"
+shot first-gone
+c output remove HEADLESS-3
+check "no output: kdesktop and kicker live on" \
+  "waitfor '$OUT/kwl.log' 'KWL: OUTPUT GONE HEADLESS-3' && sleep 2 && ! grep -qE 'KWL: UNMAP ($D|$K)\$' '$OUT/kwl.log'"
+c output add 1600x900
+check "a new monitor: the desktop window and the panel follow it" \
+  "waitfor '$OUT/kwl.log' 'KWL: OUTPUT HEADLESS-4 1600x900' && waitfor '$OUT/kwl.log' 'KWL: SIZE $D 0,0 1600x900\$' && sleep 2 && [ \"\$(kplace)\" = '0,$(( 900 - KH ))' ] && last 'KWL: WORKAREA 0 ' | grep -q ' 0,0 1600x$(( 900 - KH ))\$'"
+c move 800 450
+sleep 1
+shot new-monitor
+check "kdesktop and kicker are still there" \
+  "! grep -qE 'KWL: UNMAP ($D|$K)\$' '$OUT/kwl.log' && pgrep -f 'kicker' >/dev/null"
 
 c key ctrl+alt+BackSpace
 grep -E 'KWL: ERROR' "$OUT/kwl.log" && fail "errors in kwl.log"

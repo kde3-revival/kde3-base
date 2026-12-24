@@ -16,6 +16,7 @@
 #include <kapplication.h>
 #include <kinstance.h>
 #include <qapplication.h>
+#include <qdesktopwidget.h>
 #include <kwin.h>
 #include <kwinmodule.h>
 
@@ -39,6 +40,8 @@ WmClient::WmClient()
     connect( module, SIGNAL( stackingOrderChanged()), SLOT( stacking()));
     connect( module, SIGNAL( workAreaChanged()), SLOT( workArea()));
     connect( module, SIGNAL( strutChanged()), SLOT( strut()));
+    // Qt's screens: the outputs (hotplug: resized())
+    connect( QApplication::desktop(), SIGNAL( resized( int )), SLOT( qtResized( int )));
 #ifdef KWL_HAVE_SCREEN_DESKTOPS
     connect( module, SIGNAL( screenDesktopsChanged()), SLOT( screens()));
 #endif
@@ -122,7 +125,16 @@ void WmClient::command( const QString& line )
     else if( c == "screenat" && a.count() > 2 )
         out( QString( "SCREENAT %1" ).arg( module->screenDesktop( QPoint( a[ 1 ].toInt(), a[ 2 ].toInt()))));
 #endif
-    else if( c == "name" && a.count() > 2 )
+    else if( c == "qscreens" ) {
+        // QDesktopWidget: its size, then each screen
+        QDesktopWidget* dw = QApplication::desktop();
+        QString s = QString( "QSCREENS %1x%2 %3" ).arg( dw->width()).arg( dw->height()).arg( dw->numScreens());
+        for( int i = 0; i < dw->numScreens(); ++i ) {
+            QRect r = dw->screenGeometry( i );
+            s += QString( " %1,%2 %3x%4" ).arg( r.x()).arg( r.y()).arg( r.width()).arg( r.height());
+        }
+        out( s );
+    } else if( c == "name" && a.count() > 2 )
         module->setDesktopName( a[ 1 ].toInt(), a[ 2 ] );
     else if( c == "own" ) {
         if( own == NULL ) {
@@ -255,6 +267,7 @@ void WmClient::stacking() { out( "STACKINGCHANGED" ); }
 void WmClient::workArea() { out( "WORKAREACHANGED" ); }
 void WmClient::strut() { out( "STRUTCHANGED" ); }
 void WmClient::screens() { out( "SCREENSCHANGED" ); }
+void WmClient::qtResized( int s ) { out( QString( "QRESIZED %1" ).arg( s )); }
 
 int main( int argc, char** argv )
 {

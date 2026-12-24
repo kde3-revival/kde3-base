@@ -58,6 +58,7 @@ private slots:
     void workArea();
     void strut();
     void screens();
+    void qtResized( int screen );
 private:
     void command( const QString& line );
     void list();
