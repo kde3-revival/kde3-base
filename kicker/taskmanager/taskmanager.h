@@ -278,7 +278,7 @@ public:
     //* @internal
     void refreshIcon();
     //* @internal
-    void addTransient( WId w, const NETWinInfo& info );
+    void addTransient( WId w, const KWin::WindowInfo& info );
     //* @internal
     void removeTransient( WId w );
     //* @internal

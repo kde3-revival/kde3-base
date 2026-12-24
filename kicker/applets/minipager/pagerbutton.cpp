@@ -219,6 +219,8 @@ void KMiniPagerButton::loadBgPixmap()
 {
     if (m_pager->bgType() != PagerSettings::EnumBackgroundType::BgLive)
         return; // not needed
+    if (!qt_xdisplay())
+        return; // Wayland: kdesktop shares no X pixmaps (KSharedPixmap)
 
     DCOPClient *client = kapp->dcopClient();
     if (!client->isAttached())

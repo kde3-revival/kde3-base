@@ -129,42 +129,47 @@ void SystemTrayApplet::initialize()
     connect( kwin_module, SIGNAL( systemTrayWindowRemoved(WId) ),
              this, SLOT( updateTrayWindows() ) );
 
-    QCString screenstr;
-    screenstr.setNum(qt_xscreen());
-    QCString trayatom = "_NET_SYSTEM_TRAY_S" + screenstr;
-
-    Display *display = qt_xdisplay();
-
-    net_system_tray_selection = XInternAtom(display, trayatom, false);
-    net_system_tray_opcode = XInternAtom(display, "_NET_SYSTEM_TRAY_OPCODE", false);
-
-    // Acquire system tray
-    XSetSelectionOwner(display,
-                       net_system_tray_selection,
-                       winId(),
-                       CurrentTime);
-
-    WId root = qt_xrootwin();
-
-    // the icon size is there before the clients look
-    announceIconSize();
-
-    if (XGetSelectionOwner (display, net_system_tray_selection) == winId())
+    // Wayland: no X windows to embed (XEmbed tray); the programs on D-Bus
+    // (StatusNotifierItem) below are all there is
+    if (qt_xdisplay())
     {
-        XClientMessageEvent xev;
+        QCString screenstr;
+        screenstr.setNum(qt_xscreen());
+        QCString trayatom = "_NET_SYSTEM_TRAY_S" + screenstr;
 
-        xev.type = ClientMessage;
-        xev.window = root;
+        Display *display = qt_xdisplay();
 
-        xev.message_type = XInternAtom (display, "MANAGER", False);
-        xev.format = 32;
-        xev.data.l[0] = CurrentTime;
-        xev.data.l[1] = net_system_tray_selection;
-        xev.data.l[2] = winId();
-        xev.data.l[3] = 0;        /* manager specific data */
-        xev.data.l[4] = 0;        /* manager specific data */
+        net_system_tray_selection = XInternAtom(display, trayatom, false);
+        net_system_tray_opcode = XInternAtom(display, "_NET_SYSTEM_TRAY_OPCODE", false);
 
-        XSendEvent (display, root, False, StructureNotifyMask, (XEvent *)&xev);
+        // Acquire system tray
+        XSetSelectionOwner(display,
+                           net_system_tray_selection,
+                           winId(),
+                           CurrentTime);
+
+        WId root = qt_xrootwin();
+
+        // the icon size is there before the clients look
+        announceIconSize();
+
+        if (XGetSelectionOwner (display, net_system_tray_selection) == winId())
+        {
+            XClientMessageEvent xev;
+
+            xev.type = ClientMessage;
+            xev.window = root;
+
+            xev.message_type = XInternAtom (display, "MANAGER", False);
+            xev.format = 32;
+            xev.data.l[0] = CurrentTime;
+            xev.data.l[1] = net_system_tray_selection;
+            xev.data.l[2] = winId();
+            xev.data.l[3] = 0;        /* manager specific data */
+            xev.data.l[4] = 0;        /* manager specific data */
+
+            XSendEvent (display, root, False, StructureNotifyMask, (XEvent *)&xev);
+        }
     }
 
     setBackground();
@@ -783,6 +788,10 @@ void SystemTrayApplet::announceIconSize()
     m_announcedIconSize = m_currentIconSize + (orientation() == Vertical ? 1000 : 0);
 
     Display *display = qt_xdisplay();
+    if (!display)
+    {
+        return;
+    }
     static Atom iconSizeAtom = XInternAtom(display, "_NET_SYSTEM_TRAY_ICON_SIZE", False);
     static Atom orientationAtom = XInternAtom(display, "_NET_SYSTEM_TRAY_ORIENTATION", False);
     long size = m_currentIconSize;

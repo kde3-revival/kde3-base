@@ -140,6 +140,10 @@ void TaskManager::configure_startup()
 void TaskManager::setXCompositeEnabled(bool state)
 {
     Display *dpy = QPaintDevice::x11AppDisplay();
+    if (!dpy)
+    {
+        return; // Wayland: no XComposite, no thumbnails
+    }
 
     if (!state)
     {
@@ -288,8 +292,9 @@ Task::Ptr TaskManager::findTask(int desktop, const QPoint& p)
 
 void TaskManager::windowAdded(WId w )
 {
-    NETWinInfo info(qt_xdisplay(),  w, qt_xrootwin(),
-                    NET::WMWindowType | NET::WMPid | NET::WMState);
+    // (KWin::WindowInfo: NETWinInfo on X11, kwin_wayland's list on Wayland)
+    KWin::WindowInfo info = KWin::windowInfo(w, NET::WMWindowType | NET::WMPid | NET::WMState,
+                                             NET::WM2TransientFor);
 
     // ignore NET::Tool and other special window types
     NET::WindowType wType =
@@ -314,10 +319,9 @@ void TaskManager::windowAdded(WId w )
         return;
     }
 
-    Window transient_for_tmp;
-    if (XGetTransientForHint( qt_xdisplay(), (Window) w, &transient_for_tmp ))
+    WId transient_for = info.transientFor();
+    if (transient_for != 0)
     {
-        WId transient_for = (WId) transient_for_tmp;
 
         // check if it's transient for a skiptaskbar window
         if( _skiptaskbar_windows.contains( transient_for ))
@@ -383,8 +387,7 @@ void TaskManager::windowChanged(WId w, unsigned int dirty)
 {
     if (dirty & NET::WMState)
     {
-        NETWinInfo info (qt_xdisplay(),  w, qt_xrootwin(),
-                         NET::WMState | NET::XAWMState);
+        KWin::WindowInfo info = KWin::windowInfo(w, NET::WMState | NET::XAWMState);
         if (info.state() & NET::SkipTaskbar)
         {
             windowRemoved(w);
@@ -704,6 +707,10 @@ void Task::findWindowFrameId()
     target_win = _win;
     for (;;)
     {
+        if (!QPaintDevice::x11AppDisplay()) // Wayland: no frames to find
+        {
+            break;
+        }
         if (!XQueryTree(QPaintDevice::x11AppDisplay(), target_win, &root,
                         &parent, &children, &nchildren))
         {
@@ -861,8 +868,7 @@ void Task::updateDemandsAttentionState( WId w )
     if (window() != w)
     {
         // 'w' is a transient for this task
-        NETWinInfo i( qt_xdisplay(), w, qt_xrootwin(), NET::WMState );
-        if(i.state() & NET::DemandsAttention)
+        if (KWin::windowInfo(w, NET::WMState).state() & NET::DemandsAttention)
         {
             if (!_transients_demanding_attention.contains(w))
             {
@@ -876,7 +882,7 @@ void Task::updateDemandsAttentionState( WId w )
     }
 }
 
-void Task::addTransient( WId w, const NETWinInfo& info )
+void Task::addTransient( WId w, const KWin::WindowInfo& info )
 {
     _transients.append(w);
     if (info.state() & NET::DemandsAttention)
@@ -894,6 +900,10 @@ void Task::removeTransient(WId w)
 
 QString Task::className()
 {
+    if (!qt_xdisplay()) // Wayland: the app_id
+    {
+        return QString::fromLatin1(KWin::windowInfo(_win, 0, NET::WM2WindowClass).windowClassName());
+    }
     XClassHint hint;
     if(XGetClassHint(qt_xdisplay(), _win, &hint)) {
         QString nh( hint.res_name );
@@ -906,6 +916,10 @@ QString Task::className()
 
 QString Task::classClass()
 {
+    if (!qt_xdisplay()) // Wayland: the app_id
+    {
+        return QString::fromLatin1(KWin::windowInfo(_win, 0, NET::WM2WindowClass).windowClassClass());
+    }
     XClassHint hint;
     if(XGetClassHint(qt_xdisplay(), _win, &hint)) {
         QString ch( hint.res_class );
@@ -1091,15 +1105,13 @@ void Task::setMaximized(bool maximize)
         KWin::deIconifyWindow(_win);
     }
 
-    NETWinInfo ni(qt_xdisplay(), _win, qt_xrootwin(), NET::WMState);
-
     if (maximize)
     {
-        ni.setState(NET::Max, NET::Max);
+        KWin::setState(_win, NET::Max);
     }
     else
     {
-        ni.setState(0, NET::Max);
+        KWin::clearState(_win, NET::Max);
     }
 
     if (!on_current)
@@ -1171,8 +1183,7 @@ void Task::toggleIconified()
 
 void Task::close()
 {
-    NETRootInfo ri( qt_xdisplay(),  NET::CloseWindow );
-    ri.closeWindowRequest( _win );
+    KWin::closeWindow( _win );
 }
 
 void Task::raise()
@@ -1216,22 +1227,21 @@ void Task::activateRaiseOrIconify()
 
 void Task::toDesktop(int desk)
 {
-    NETWinInfo ni(qt_xdisplay(), _win, qt_xrootwin(), NET::WMDesktop);
     if (desk == 0)
     {
         if (_info.valid() && _info.onAllDesktops())
         {
-            ni.setDesktop(TaskManager::the()->screenDesktop(geometry()));
+            KWin::setOnDesktop(_win, TaskManager::the()->screenDesktop(geometry()));
             KWin::forceActiveWindow(_win);
         }
         else
         {
-            ni.setDesktop(NETWinInfo::OnAllDesktops);
+            KWin::setOnAllDesktops(_win, true);
         }
 
         return;
     }
-    ni.setDesktop(desk);
+    KWin::setOnDesktop(_win, desk);
     if(desk == TaskManager::the()->screenDesktop(geometry()))
         KWin::forceActiveWindow(_win);
 }
@@ -1244,11 +1254,10 @@ void Task::toCurrentDesktop()
 
 void Task::setAlwaysOnTop(bool stay)
 {
-    NETWinInfo ni( qt_xdisplay(),  _win, qt_xrootwin(), NET::WMState);
     if(stay)
-        ni.setState( NET::StaysOnTop, NET::StaysOnTop );
+        KWin::setState( _win, NET::StaysOnTop );
     else
-        ni.setState( 0, NET::StaysOnTop );
+        KWin::clearState( _win, NET::StaysOnTop );
 }
 
 void Task::toggleAlwaysOnTop()
@@ -1258,15 +1267,13 @@ void Task::toggleAlwaysOnTop()
 
 void Task::setKeptBelowOthers(bool below)
 {
-    NETWinInfo ni(qt_xdisplay(), _win, qt_xrootwin(), NET::WMState);
-
     if (below)
     {
-        ni.setState(NET::KeepBelow, NET::KeepBelow);
+        KWin::setState(_win, NET::KeepBelow);
     }
     else
     {
-        ni.setState(0, NET::KeepBelow);
+        KWin::clearState(_win, NET::KeepBelow);
     }
 }
 
@@ -1277,15 +1284,13 @@ void Task::toggleKeptBelowOthers()
 
 void Task::setFullScreen(bool fullscreen)
 {
-    NETWinInfo ni(qt_xdisplay(), _win, qt_xrootwin(), NET::WMState);
-
     if (fullscreen)
     {
-        ni.setState(NET::FullScreen, NET::FullScreen);
+        KWin::setState(_win, NET::FullScreen);
     }
     else
     {
-        ni.setState(0, NET::FullScreen);
+        KWin::clearState(_win, NET::FullScreen);
     }
 }
 
@@ -1296,11 +1301,10 @@ void Task::toggleFullScreen()
 
 void Task::setShaded(bool shade)
 {
-    NETWinInfo ni( qt_xdisplay(),  _win, qt_xrootwin(), NET::WMState);
     if(shade)
-        ni.setState( NET::Shaded, NET::Shaded );
+        KWin::setState( _win, NET::Shaded );
     else
-        ni.setState( 0, NET::Shaded );
+        KWin::clearState( _win, NET::Shaded );
 }
 
 void Task::toggleShaded()
@@ -1531,6 +1535,10 @@ ScreenDesktopsWatcher::ScreenDesktopsWatcher(TaskManager* manager)
     : QWidget(0, "screen_desktops_watcher"),
       m_manager(manager)
 {
+    if (!qt_xdisplay())
+    {
+        return; // Wayland: no root window to watch
+    }
     XWindowAttributes attr;
     if (XGetWindowAttributes(qt_xdisplay(), qt_xrootwin(), &attr))
     {
@@ -1551,6 +1559,10 @@ bool ScreenDesktopsWatcher::x11Event(XEvent* e)
 
 void TaskManager::readScreenDesktops()
 {
+    if (!qt_xdisplay())
+    {
+        return; // Wayland: classic mode (one current desktop for all monitors)
+    }
     // KWin sets it on its _NET_SUPPORTING_WM_CHECK window too: believe it only from the
     // running window manager (another one leaves the root property behind)
     QValueList< QPair< QRect, int > > screens;

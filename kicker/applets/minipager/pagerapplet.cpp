@@ -399,6 +399,8 @@ void KMiniPager::updateDesktopLayout(int o, int x, int y)
         x = 0;
     if( y == -1 )
         y = 0;
+    if( !qt_xdisplay())
+        return; // Wayland: no _NET_DESKTOP_LAYOUT (kwin_wayland lays them out itself)
     if( m_desktopLayoutOwner == NULL )
     { // must own manager selection before setting global desktop layout
         int screen = DefaultScreen( qt_xdisplay());
