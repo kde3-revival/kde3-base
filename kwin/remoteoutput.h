@@ -70,12 +70,14 @@ class RemoteOutput : public QObject
     private slots:
         void processExited( KProcess* );
         void launch();
+        void checkReserved();
     private:
         void reserve();
         void unreserve();
         void moveClientsOff();
         void restoreClients();
         void giveBack();
+        void restorePending();
         QRect localArea() const;
         void sendCommand( long cmd );
         long readCardinal( Atom atom ) const;
@@ -97,6 +99,7 @@ class RemoteOutput : public QObject
         bool locked;
         bool stopping;
         bool restore_pending; // moved new windows go back once Qt has the monitor again
+        bool qt_leaves_out; // Qt left the lent monitor out of QDesktopWidget (else: no change comes back)
         QValueList< long > crashes; // times (s) the sink exited
         QMap< Client*, QRect > moved; // client -> the geometry it had there
         QMap< Client*, QRect > moved_to;

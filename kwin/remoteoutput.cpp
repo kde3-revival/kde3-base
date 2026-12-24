@@ -56,6 +56,7 @@ RemoteOutput::RemoteOutput( Workspace* w )
     , locked( false )
     , stopping( false )
     , restore_pending( false )
+    , qt_leaves_out( true )
     {
     Display* dpy = qt_xdisplay();
     atom_output = XInternAtom( dpy, KWR_ATOM_OUTPUT, False );
@@ -150,6 +151,8 @@ bool RemoteOutput::start( const QString& h, const QString& m )
     // desktops, back home when it returns); classic mode moves none
     if( !ws->desktopsPerScreen())
         moveClientsOff();
+    else // a Qt that doesn't: RemoteOutput moves them
+        QTimer::singleShot( 2000, this, SLOT( checkReserved()));
     launch();
     return true;
     }
@@ -252,16 +255,70 @@ void RemoteOutput::reserve()
     XChangeProperty( qt_xdisplay(), qt_xrootwin(), atom_reserved, XA_CARDINAL, 32, PropModeReplace,
         (unsigned char*) data, 4 );
     reserved = true;
+    qt_leaves_out = true; // (checkReserved() finds out)
     }
 
 // the monitor back to the desktop, the windows RemoteOutput moved back to it
 void RemoteOutput::giveBack()
     {
     unreserve();
-    if( ws->desktopsPerScreen() && !moved.isEmpty())
+    if( ws->desktopsPerScreen() && qt_leaves_out && !moved.isEmpty())
         restore_pending = true; // once the monitor is a QDesktopWidget screen again: screensChanged()
     else
         restoreClients();
+    }
+
+// per monitor desktops: Qt should have left the monitor out by now (a Qt
+// without reserved screens, a monitor it doesn't see as one screen)
+void RemoteOutput::checkReserved()
+    {
+    if( !reserved || stopping || !ws->desktopsPerScreen())
+        return;
+    QDesktopWidget* dw = QApplication::desktop();
+    for( int i = 0;
+         i < dw->numScreens();
+         ++i )
+        if( rect.contains( dw->screenGeometry( i ).center()))
+            {
+            kdWarning( 1212 ) << "remote output: Qt still has the lent monitor, moving its windows off" << endl;
+            qt_leaves_out = false;
+            moveClientsOff();
+            return;
+            }
+    }
+
+// the windows moved off a monitor lent before, back once it is a
+// QDesktopWidget screen again (not those of the monitor lent now)
+void RemoteOutput::restorePending()
+    {
+    QDesktopWidget* dw = QApplication::desktop();
+    QValueList< Client* > done;
+    bool waiting = false;
+    for( QMap< Client*, QRect >::ConstIterator it = moved.begin();
+         it != moved.end();
+         ++it )
+        {
+        const QPoint home = it.data().center();
+        if( reserved && rect.contains( home ))
+            continue; // lent again: restored when given back
+        if( dw->screenNumber( home ) < 0 )
+            {
+            waiting = true; // its monitor isn't back yet
+            continue;
+            }
+        Client* c = it.key();
+        if( moved_to.contains( c ) && c->geometry() == moved_to[ c ] )
+            c->setGeometry( it.data());
+        done.append( c );
+        }
+    for( QValueList< Client* >::ConstIterator it = done.begin();
+         it != done.end();
+         ++it )
+        {
+        moved.remove( *it );
+        moved_to.remove( *it );
+        }
+    restore_pending = waiting;
     }
 
 void RemoteOutput::unreserve()
@@ -424,12 +481,8 @@ void RemoteOutput::releaseKeyboard()
 
 void RemoteOutput::screensChanged()
     {
-    if( !reserved && restore_pending )
-        {
-        restore_pending = false;
-        restoreClients();
-        return;
-        }
+    if( restore_pending )
+        restorePending();
     if( !reserved || stopping )
         return;
     // the lent monitor unplugged or moved: follow it by name, or give up
