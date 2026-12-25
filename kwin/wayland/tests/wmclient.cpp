@@ -10,6 +10,8 @@
 #include <unistd.h>
 
 #include <qlabel.h>
+#include <qpixmap.h>
+#include <qtextedit.h>
 #include <qsocketnotifier.h>
 #include <qstringlist.h>
 
@@ -28,7 +30,7 @@ static void out( const QString& s )
 }
 
 WmClient::WmClient()
-    : own( NULL ), prepared( NULL ), dock( NULL ), desk( NULL )
+    : own( NULL ), prepared( NULL ), dock( NULL ), desk( NULL ), text( NULL )
 {
     module = new KWinModule( this );
     connect( module, SIGNAL( windowAdded( WId )), SLOT( added( WId )));
@@ -179,6 +181,30 @@ void WmClient::command( const QString& line )
         b->setTimeout( 0 );
         b->show();
         out( QString( "BALLOON %1 %2x%3" ).arg( b->isVisible()).arg( b->width()).arg( b->height()));
+    } else if( c == "text" && a.count() > 2 ) {
+        // a long text to scroll (QWidget::scroll() into the backing store)
+        if( text == NULL )
+            {
+            text = new QTextEdit( NULL );
+            text->setCaption( "wmclient text" );
+            text->setTextFormat( Qt::PlainText );
+            QString s;
+            for( int i = 1; i <= 300; ++i )
+                s += QString( "line %1 ------------------------------------------\n" ).arg( i );
+            text->setText( s );
+            text->setReadOnly( true );
+            text->resize( 500, 400 );
+            }
+        text->move( a[ 1 ].toInt(), a[ 2 ].toInt());
+        text->show();
+    } else if( c == "textgrab" && a.count() > 1 && text != NULL ) {
+        // the viewport painted afresh, and where it is on the screen
+        QWidget* v = text->viewport();
+        QPixmap p = QPixmap::grabWidget( v );
+        p.save( a[ 1 ], "PNG" );
+        QPoint g = v->mapToGlobal( QPoint( 0, 0 ));
+        out( QString( "TEXTGRAB %1,%2 %3x%4 %5" ).arg( g.x()).arg( g.y()).arg( v->width()).arg( v->height())
+            .arg( text->contentsY()));
     } else if( c == "desk" ) {
         delete desk;
         desk = new QLabel( "desktop", NULL );

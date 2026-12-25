@@ -70,6 +70,7 @@ private:
     QWidget* prepared;
     QWidget* dock;
     QWidget* desk;
+    class QTextEdit* text;
 };
 
 #endif

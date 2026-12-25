@@ -42,7 +42,7 @@ BPID=$!
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$RUN/bus
 for _ in $(seq 50); do [ -S "$RUN/bus" ] && break; sleep 0.1; done
 kbuildsycoca --noincremental > "$OUT/kbuildsycoca.log" 2>&1
-WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=2 \
+WLR_BACKENDS=headless WLR_RENDERER=${KWL_RENDERER:-pixman} WLR_HEADLESS_OUTPUTS=2 \
   KWIN_WAYLAND_CONTROL=$RUN/ctl "$KWL" > "$OUT/kwl.log" 2>&1 &
 KPID=$!
 # ours NAME...: the processes of those names this test started
