@@ -720,6 +720,10 @@ bool Server::start()
     // screenshots (ksnapshot, grim) for now without asking: stage F5
     // limits them to privileged clients
     wlr_screencopy_manager_v1_create( display );
+    // (the standard one: ext-image-copy-capture of an output; Qt's
+    // QPixmap::grabWindow() on Wayland)
+    wlr_ext_image_copy_capture_manager_v1_create( display, 1 );
+    wlr_ext_output_image_capture_source_manager_v1_create( display, 1 );
     virtual_keyboard_mgr = wlr_virtual_keyboard_manager_v1_create( display );
     new_virtual_keyboard_l.connect( &virtual_keyboard_mgr->events.new_virtual_keyboard, this,
         &Server::newVirtualKeyboard );
@@ -1787,6 +1791,14 @@ void Server::place( View* v )
             if( o != NULL )
                 wlr_output_layout_get_box( output_layout, o, &area );
             }
+        // a frame wider or taller than its output that fits in the layout
+        // (KSnapshot's area selection over all monitors) stays where it
+        // asked, as on X11 with several monitors
+        wlr_box all;
+        wlr_output_layout_get_box( output_layout, NULL, &all );
+        if(( fw > area.width || fh > area.height ) && fx >= all.x && fy >= all.y
+            && fx + fw <= all.x + all.width && fy + fh <= all.y + all.height )
+            area = all;
         log( "PLACE %d %d,%d (application)", v->id, fx, fy );
         }
     else if( parent != NULL && v->k3_type != KDE3_TOPLEVEL_V1_WINDOW_TYPE_SPLASH )
@@ -2223,6 +2235,18 @@ void Server::focusView( View* v )
     wlr_scene_node_raise_to_top( &v->frame->node );
     }
 
+// a program of the session's (the compositor's environment: the session's,
+// WAYLAND_DISPLAY set) through /bin/sh
+void Server::runProgram( const QCString& command )
+    {
+    if( fork() == 0 )
+        {
+        setsid();
+        execl( "/bin/sh", "/bin/sh", "-c", command.data(), (char*) NULL );
+        _exit( 127 );
+        }
+    }
+
 bool Server::handleShortcut( uint32_t modifiers, xkb_keysym_t sym )
     {
     const uint32_t alt = WLR_MODIFIER_ALT, ctrl = WLR_MODIFIER_CTRL;
@@ -2238,11 +2262,33 @@ bool Server::handleShortcut( uint32_t modifiers, xkb_keysym_t sym )
             wlr_session_change_vt( session, sym - XKB_KEY_XF86Switch_VT_1 + 1 );
         return true;
         }
+    const uint32_t logo = WLR_MODIFIER_LOGO, shift = WLR_MODIFIER_SHIFT;
+    uint32_t m = modifiers & ( ctrl | alt | logo | shift );
+    // screenshots, KWin's (kwinbindings.cpp, like GNOME): Print an area,
+    // Shift+Print (Ctrl+Print, Win+Print) all screens, Alt+Print the active
+    // window (xkb: Sys_Req with Alt); KSnapshot takes it, saves it in the
+    // Screenshots folder, puts it on the clipboard
+    if( sym == XKB_KEY_Print || sym == XKB_KEY_Sys_Req || sym == XKB_KEY_XF86SelectiveScreenshot )
+        {
+        const char* mode = NULL;
+        if( sym == XKB_KEY_Sys_Req || m == alt )
+            mode = "--window";
+        else if( m == shift || m == ctrl || m == logo )
+            mode = "--fullscreen";
+        else if( m == 0 )
+            mode = "--region";
+        if( mode != NULL )
+            {
+            log( "SCREENSHOT %s", mode );
+            QCString command = "ksnapshot ";
+            command += mode;
+            runProgram( command );
+            return true;
+            }
+        }
     // virtual desktops (KWin's defaults for keyboards with and without the
     // Win key: Ctrl+F1.., Win+F1.. switch, Win+Alt+F1.. send the active
     // window, Win+Tab walks through the desktops)
-    const uint32_t logo = WLR_MODIFIER_LOGO, shift = WLR_MODIFIER_SHIFT;
-    uint32_t m = modifiers & ( ctrl | alt | logo | shift );
     if( sym >= XKB_KEY_F1 && sym <= XKB_KEY_F12 )
         {
         int n = sym - XKB_KEY_F1 + 1;
@@ -2906,14 +2952,7 @@ void Server::runCommand( const QCString& line )
         testKeycode( kc, cmd == "keydown" );
         }
     else if( cmd == "exec" && !args.isEmpty())
-        {
-        if( fork() == 0 )
-            {
-            setsid();
-            execl( "/bin/sh", "/bin/sh", "-c", args.data(), (char*) NULL );
-            _exit( 127 );
-            }
-        }
+        runProgram( args );
     else if( cmd == "output" && a.count() >= 2 && a[ 0 ] == "add" )
         {
         // hotplug for the tests: a headless output (WIDTHxHEIGHT)

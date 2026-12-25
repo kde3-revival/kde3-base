@@ -283,6 +283,7 @@ class Server : public QObject
         QCString test_serial; // "output add WxH ID": the next output's serial (its identity)
         // false: not a compositor shortcut, the client gets the key
         bool handleShortcut( uint32_t modifiers, xkb_keysym_t sym );
+        void runProgram( const QCString& command );
         void focusView( View* v );
         void beginInteractive( View* v, bool move, uint32_t edges );
         // the window menu's Move and Resize (KWin: Alt+F7, Alt+F8): the
