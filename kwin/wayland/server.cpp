@@ -20,7 +20,9 @@ License. See the file "COPYING" for the exact licensing terms.
 #include <kconfig.h>
 #include <kglobal.h>
 #include <klocale.h>
+#include <qdir.h>
 #include <qeventloop.h>
+#include <qfile.h>
 #include <qimage.h>
 #include <qsocketnotifier.h>
 #include <qstringlist.h>
@@ -565,6 +567,7 @@ Server::Server()
       grab_y( 0 ), grab_edges( 0 ), virtual_keyboard_mgr( 0 )
     {
     pending_move_view = NULL;
+    profile_layout = false;
     pending_x = pending_y = 0;
     grab_by_click = false;
     keyboard_internal = NULL;
@@ -1043,6 +1046,7 @@ void Server::outputDestroyed( Output* o )
 */
 void Server::outputsChanged()
     {
+    applyOutputProfile();
     QMap< QString, wlr_box > boxes;
     for( QPtrListIterator< Output > it( outputs ); it.current(); ++it )
         {
@@ -1208,6 +1212,118 @@ void Server::refit( View* v )
         wlr_box area = workAreaFor( v );
         wlr_box client = { area.x + bl, area.y + bt, area.width - bl - br, area.height - bt - bb };
         v->setGeometry( client );
+        }
+    }
+
+// The monitor identity of KDE's display settings (kcontrol/randr,
+// displayrc): "SAM-71ea-H4TTB00049" from the EDID (PNP id, product code,
+// serial string or number), "connector-DP-5" without one.  The EDID from
+// sysfs (the DRM connector card*-<name>).
+static QString displayKeyPart( const QString& s )
+    {
+    QString r;
+    for( unsigned int i = 0; i < s.length(); ++i )
+        {
+        QChar c = s[ i ];
+        r += (( c >= 'A' && c <= 'Z' ) || ( c >= 'a' && c <= 'z' ) || ( c >= '0' && c <= '9' )
+            || c == '.' || c == '-' || c == '_' ) ? c : QChar( '_' );
+        }
+    return r;
+    }
+
+static QString displayKey( wlr_output* o )
+    {
+    QString fallback = QString::fromLatin1( "connector-" ) + displayKeyPart( QString::fromLatin1( o->name ));
+    QDir drm( "/sys/class/drm" );
+    QStringList entries = drm.entryList( QString( "card*-%1" ).arg( o->name ));
+    if( entries.isEmpty())
+        return fallback;
+    QFile f( drm.filePath( entries.first() + "/edid" ));
+    if( !f.open( IO_ReadOnly ))
+        return fallback;
+    QByteArray e = f.readAll();
+    const unsigned char* d = reinterpret_cast< const unsigned char* >( e.data());
+    static const unsigned char header[ 8 ] = { 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0 };
+    if( e.size() < 128 || memcmp( d, header, 8 ) != 0 )
+        return fallback;
+    unsigned int v = ( d[ 8 ] << 8 ) | d[ 9 ];
+    char vendor[ 4 ] = { char( '@' + (( v >> 10 ) & 31 )), char( '@' + (( v >> 5 ) & 31 )), char( '@' + ( v & 31 )), 0 };
+    unsigned int product = d[ 10 ] | ( d[ 11 ] << 8 );
+    unsigned int number = d[ 12 ] | ( d[ 13 ] << 8 ) | ( d[ 14 ] << 16 ) | ( unsigned( d[ 15 ] ) << 24 );
+    QString serial;
+    for( int i = 54; i + 18 <= 126; i += 18 )
+        if( d[ i ] == 0 && d[ i + 1 ] == 0 && d[ i + 3 ] == 0xff )
+            {
+            QCString text( reinterpret_cast< const char* >( d + i + 5 ), 14 );
+            int end = text.find( '\n' );
+            serial = QString::fromLatin1( end >= 0 ? text.left( end ) : text ).stripWhiteSpace();
+            }
+    QString key = displayKeyPart( QString::fromLatin1( vendor )) + QString().sprintf( "-%04x", product );
+    if( !serial.isEmpty())
+        key += "-" + displayKeyPart( serial );
+    else if( number != 0 && number != 0x01010101 )
+        key += QString().sprintf( "-%08x", number );
+    return key;
+    }
+
+/*
+ The layout of KDE's display settings (kcontrol's display module, the X11
+ session's krandrstartup: displayrc, a profile per set of monitors): the
+ profile of the connected monitors places them (Position=x,y) instead of
+ wlroots' automatic layout, left to right in the order they came.
+*/
+void Server::applyOutputProfile()
+    {
+    // the outputs of the start come before KGlobal's instance (main():
+    // outputsChanged() again then)
+    if( outputs.isEmpty() || KGlobal::_instance == NULL )
+        return;
+    QMap< wlr_output*, QString > keys;
+    QMap< QString, int > count;
+    for( QPtrListIterator< Output > it( outputs ); it.current(); ++it )
+        {
+        QString k = displayKey( it.current()->output );
+        keys[ it.current()->output ] = k;
+        count[ k ]++;
+        }
+    QStringList set;
+    for( QMap< wlr_output*, QString >::Iterator it = keys.begin(); it != keys.end(); ++it )
+        {
+        if( count[ *it ] > 1 ) // the same model without a serial twice: by connector
+            *it += "@" + displayKeyPart( QString::fromLatin1( it.key()->name ));
+        set.append( *it );
+        }
+    set.sort();
+    KConfig cfg( "displayrc", true, false );
+    QString group = "Profile " + set.join( "+" );
+    if( !cfg.hasGroup( group ))
+        {
+        // no profile for these monitors: wlroots' automatic layout again
+        // (a monitor of a profile gone: no gap where it was)
+        if( profile_layout )
+            for( QPtrListIterator< Output > it( outputs ); it.current(); ++it )
+                wlr_output_layout_add_auto( output_layout, it.current()->output );
+        profile_layout = false;
+        return;
+        }
+    profile_layout = true;
+    cfg.setGroup( group );
+    for( QMap< wlr_output*, QString >::ConstIterator it = keys.begin(); it != keys.end(); ++it )
+        {
+        QStringList pos = QStringList::split( ',', cfg.readEntry( *it + ":Position" ));
+        if( pos.count() != 2 )
+            continue;
+        bool okx, oky;
+        int x = pos[ 0 ].toInt( &okx ), y = pos[ 1 ].toInt( &oky );
+        if( !okx || !oky )
+            continue;
+        wlr_box b;
+        wlr_output_layout_get_box( output_layout, it.key(), &b );
+        if( b.x != x || b.y != y )
+            {
+            wlr_output_layout_add( output_layout, it.key(), x, y );
+            log( "PROFILE %s %s %d,%d", it.key()->name, ( *it ).latin1(), x, y );
+            }
         }
     }
 

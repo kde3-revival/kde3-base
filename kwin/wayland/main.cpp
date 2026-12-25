@@ -109,6 +109,7 @@ int main( int argc, char* argv[] )
     QApplication app( argc, argv, gui );
     // KGlobal (kwinrc, the icon loader, the plugins' library loader)
     KInstance instance( "kwin" );
+    server.outputsChanged(); // the start's outputs: the layout of the display settings now
     server.attachToQt();
     server.loadDesktopSettings();
     server.loadDecorations();

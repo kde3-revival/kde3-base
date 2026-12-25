@@ -276,6 +276,7 @@ class Server : public QObject
         void placeInside( View* v, wlr_box g, const wlr_box& m );
         void refit( View* v );
         QMap< QString, wlr_box > output_boxes; // by identity, the last layout
+        bool profile_layout; // the outputs placed by a displayrc profile
         QCString test_serial; // "output add WxH ID": the next output's serial (its identity)
         // false: not a compositor shortcut, the client gets the key
         bool handleShortcut( uint32_t modifiers, xkb_keysym_t sym );
@@ -372,6 +373,7 @@ class Server : public QObject
         KWinInternal::ScreenDesktops desktops; // KWin's, free of X11
         QStringList desktop_names;
         void updateOutputIds();
+        void applyOutputProfile();
         View* nextShown( int screen, View* except );
         WlTabBox* tabbox; // NULL: without Qt's internal platform, no list shown
         bool tabbox_active;
