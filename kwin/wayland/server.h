@@ -147,6 +147,9 @@ class View
         Decoration* decoration;
         bool maximized;
         int last_w, last_h; // the size of the last commit
+        // the window geometry's offset in the surface (xdg_surface
+        // set_window_geometry) of the last commit: client side shadows
+        int last_gx, last_gy;
         // kde3-shell (kde3_toplevel_v1): what the application told us, X11's
         // USPosition, _NET_WM_WINDOW_TYPE, _NET_WM_STATE
         wl_resource* k3;

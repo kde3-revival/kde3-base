@@ -103,3 +103,20 @@ cmake_pop_check_state()
 if(KWL_HAVE_SCREEN_DESKTOPS)
   target_compile_definitions(kwl_wmclient PRIVATE KWL_HAVE_SCREEN_DESKTOPS)
 endif()
+
+# test client of tests/csd.sh: a plain Wayland window with client side
+# shadows (xdg_surface window geometry), as Chrome and GTK; not installed
+pkg_check_modules(KWL_WAYLAND_CLIENT QUIET IMPORTED_TARGET wayland-client)
+if(KWL_WAYLAND_CLIENT_FOUND)
+  set(_kwl_xdg_client_h "${CMAKE_CURRENT_BINARY_DIR}/xdg-shell-client-protocol.h")
+  add_custom_command(OUTPUT "${_kwl_xdg_client_h}"
+    COMMAND ${WAYLAND_SCANNER} client-header
+      "${WAYLAND_PROTOCOLS_DIR}/stable/xdg-shell/xdg-shell.xml" "${_kwl_xdg_client_h}"
+    DEPENDS "${WAYLAND_PROTOCOLS_DIR}/stable/xdg-shell/xdg-shell.xml" VERBATIM)
+  add_executable(kwl_csdclient
+    tests/csdclient.cpp
+    "${_kwl_xdg_client_h}"
+    "${CMAKE_CURRENT_BINARY_DIR}/xdg-shell-protocol.c")
+  target_include_directories(kwl_csdclient PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+  target_link_libraries(kwl_csdclient PRIVATE PkgConfig::KWL_WAYLAND_CLIENT)
+endif()

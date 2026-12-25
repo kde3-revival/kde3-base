@@ -107,7 +107,7 @@ void Output::destroy( void* )
 
 View::View( Server* s, wlr_xdg_toplevel* t )
     : id( 0 ), server( s ), toplevel( t ), frame( 0 ), tree( 0 ), xdg_decoration( 0 ), ssd( false ),
-      decoration( 0 ), maximized( false ), last_w( 0 ), last_h( 0 ), k3( 0 ), k3_has_position( false ),
+      decoration( 0 ), maximized( false ), last_w( 0 ), last_h( 0 ), last_gx( 0 ), last_gy( 0 ), k3( 0 ), k3_has_position( false ),
       k3_x( 0 ), k3_y( 0 ), k3_type( 0 ), k3_states( 0 ), desktop( 1 ), keep_above( false ), keep_below( false ),
       x( 0 ), y( 0 ), mapped( false ),
       minimized( false ), has_restore( false ), home_has_restore( false ), home_maximized( false ),
@@ -230,6 +230,8 @@ void View::setGeometry( const wlr_box& b )
 void View::map( void* )
     {
     mapped = true;
+    last_gx = toplevel->base->geometry.x;
+    last_gy = toplevel->base->geometry.y;
     server->viewMapped( this );
     }
 
@@ -251,6 +253,17 @@ void View::commit( void* )
         configureDecorationMode();
         return;
         }
+    // the window geometry is the window (KWin's client area), the rest of
+    // the surface the client's shadows: when the client moves it in its
+    // surface, the window stays where it is.  Chrome and GTK drop their
+    // shadows when maximized: the window at the work area's corner moved
+    // by the old shadow (a strip right and bottom), and back again when
+    // restored (+16,+10 each time)
+    const wlr_box& sg = toplevel->base->geometry;
+    if( mapped && ( sg.x != last_gx || sg.y != last_gy ))
+        setPosition( x + last_gx - sg.x, y + last_gy - sg.y );
+    last_gx = sg.x;
+    last_gy = sg.y;
     // a resize from the left or top edge keeps the opposite edge in place:
     // the position follows the size the client really took
     if( pending_edges != 0 )
@@ -1202,7 +1215,8 @@ void Server::refit( View* v )
         {
         wlr_box area = outputArea( v );
         wlr_xdg_toplevel_set_size( v->toplevel, area.width, area.height );
-        v->setPosition( area.x, area.y );
+        const wlr_box& g = v->toplevel->base->geometry;
+        v->setPosition( area.x - g.x, area.y - g.y );
         }
     else if( v->maximized )
         {
@@ -2710,7 +2724,8 @@ void Server::fullscreen( View* v, bool on )
         delete v->decoration;
         v->decoration = NULL;
         wlr_xdg_toplevel_set_size( v->toplevel, area.width, area.height );
-        v->setPosition( area.x, area.y );
+        const wlr_box& g = v->toplevel->base->geometry;
+        v->setPosition( area.x - g.x, area.y - g.y );
         wlr_scene_node_raise_to_top( &v->frame->node );
         }
     else
