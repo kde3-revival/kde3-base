@@ -197,6 +197,11 @@ check "window 1 closed: windowRemoved(1)" "seen 'WM: REMOVED 1' && list && root 
 check "no window active: 3 is on a desktop not shown" "root 'ACTIVE 0$' && ! sed -n '/KWL: UNMAP 1\$/,\$p' '$OUT/kwl.log' | grep -q 'KWL: FOCUS 3'"
 check "window 3 is not minimized (isMinimized(): Iconic without Hidden)" "win 3 | grep -q ' min=0 vis=0 '"
 
+# ---- a KBalloon (KMail's new-mail balloon): it used XRender on Wayland
+w balloon 1000 600
+check "a KBalloon shows, without the focus, the client lives" \
+  "seen 'WM: BALLOON 1 ' && waitfor '$OUT/kwl.log' 'KWL: MAP 6 ' && ! grep -q 'KWL: FOCUS 6' '$OUT/kwl.log' && pgrep -f -- '$WMC' >/dev/null"
+
 w quit
 check "the client quits" "for i in \$(seq 50); do pgrep -f -- '$WMC' >/dev/null || break; sleep 0.1; done; ! pgrep -f -- '$WMC' >/dev/null"
 c key ctrl+alt+BackSpace

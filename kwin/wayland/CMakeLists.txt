@@ -84,6 +84,7 @@ kde3_add_executable(kwl_wmclient
   MOC
     tests/wmclient.h
   LINK
+    KDE3::kdeui
     KDE3::kdecore
 )
 target_include_directories(kwl_wmclient PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")

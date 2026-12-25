@@ -17,6 +17,7 @@
 #include <kinstance.h>
 #include <qapplication.h>
 #include <qdesktopwidget.h>
+#include <kballoon.h>
 #include <kwin.h>
 #include <kwinmodule.h>
 
@@ -169,6 +170,15 @@ void WmClient::command( const QString& line )
     } else if( c == "dockhide" ) {
         if( dock != NULL )
             dock->hide();
+    } else if( c == "balloon" && a.count() > 2 ) {
+        // a KBalloon (KMail's new-mail balloon): on Wayland Qt's mask and
+        // painting, no X display
+        KBalloon* b = new KBalloon();
+        b->setText( "balloon" );
+        b->setAnchor( QPoint( a[ 1 ].toInt(), a[ 2 ].toInt()));
+        b->setTimeout( 0 );
+        b->show();
+        out( QString( "BALLOON %1 %2x%3" ).arg( b->isVisible()).arg( b->width()).arg( b->height()));
     } else if( c == "desk" ) {
         delete desk;
         desk = new QLabel( "desktop", NULL );

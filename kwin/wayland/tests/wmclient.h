@@ -23,6 +23,7 @@
                         at the bottom (KWin::setExtendedStrut()), title "wmclient dock"
    dockstrut <height>   its bottom strut changes; dockhide hides it
    desk                 a desktop window (KWin::setType( Desktop )), 1280x720
+   balloon X Y          a KBalloon anchored at X,Y
    workarea <n>         WM: WORKAREA <n> <KWinModule::workArea( n )>, WM: WORKAREAX
                         <KWinModule::workArea( QValueList<WId>(), n )>
    quit
